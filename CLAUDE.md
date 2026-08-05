@@ -2,9 +2,11 @@
 
 Shared library backing all the wind/solar Streamlit tools. Installed by each
 tool via a pinned `git+https://…wind-tools-shared.git@<commit>` in its
-`requirements.txt`. **Current pin: `34564f3`** (the 3 windpro/noise tools;
-era5_gwa_wind_tool is on `ec673fc` (report_style); the other remote tools
-remain on `6227f2f`/`ac91265` — repin lazily when next touched).
+`requirements.txt`. **Current pin: `8a18e38`** (wind_noise_analyser — it needs
+`report_style` for its PDF report, which postdates `34564f3`); the 2 windpro
+tools are still on `34564f3`, era5_gwa_wind_tool on `ec673fc` (report_style),
+and the other remote tools remain on `6227f2f`/`ac91265` — repin lazily when
+next touched.
 
 ## Modules
 - `style.py` — `apply_theme()`, `page_header()`, `plotly_dark_layout()` (the
@@ -16,8 +18,9 @@ remain on `6227f2f`/`ac91265` — repin lazily when next touched).
   `h1`/`h2`, `para`, `bullet`, `equation`, `render_table`, `chart_style`). Each
   report-producing tool composes its pages from these and passes in its own text
   (disclaimer, section titles). Change a colour / rule / font here and every
-  tool's next-built PDF follows. Used by `era5_gwa_wind_tool/report_gen.py` and
-  `solar_analysis_output/app.py` (`_build_pdf`).
+  tool's next-built PDF follows. Used by `era5_gwa_wind_tool/report_gen.py`,
+  `wind_noise_analyser/report_gen.py`, and `solar_analysis_output/app.py`
+  (`_build_pdf`).
 - `srtm.py` — `fetch_srtm_elevation`, `fetch_point_elevation` (OpenTopoData;
   bounded caches + per-batch retry).
 - `timezone_lookup.py` — `get_timezone(lat, lon)` (TimezoneFinder wrapper).
