@@ -95,7 +95,7 @@ DEFAULT_EPSG            = 7850  # EPSG code for projected WTG coordinates
 
 # Noise grid
 DEFAULT_GRID_RESOLUTION = 200    # grid points per side (N × N)
-DEFAULT_GRID_BUFFER_M   = 3000   # buffer around turbine bounding box (m)
+DEFAULT_GRID_BUFFER_M   = 4000   # buffer around turbine bounding box (m)
 DEFAULT_CONTOUR_LEVELS  = [25, 30, 35, 40, 45, 50, 55, 60]  # dB(A) contour levels to draw
 
 # SRTM terrain download (when no local XYZ file is provided)
