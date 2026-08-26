@@ -93,6 +93,34 @@ def load_shapefile(path: str):
         return None
 
 
+def _assume_crs(gdf, wtg_coords: dict):
+    """Give a CRS-less GeoDataFrame a best-guess CRS.
+
+    A shapefile ZIP without a readable `.prj` loads with `crs=None`. Plotting
+    that as-is drops raw eastings/northings straight onto a Web Mercator axis —
+    e.g. MGA (310000, 6450000) against a view around (12800000, -3750000) — so
+    the overlay lands far off canvas and *silently* never appears.
+
+    Guess from the coordinate magnitudes: lon/lat-shaped bounds are WGS84,
+    anything bigger is assumed to be in the site's own UTM zone (WA sites are
+    MGA zone 50, which agrees with WGS84 UTM 50S to well under a pixel here).
+    """
+    if gdf is None or gdf.crs is not None or len(gdf) == 0:
+        return gdf
+    bounds = gdf.total_bounds
+    if not np.all(np.isfinite(bounds)):
+        return gdf
+    minx, miny, maxx, maxy = bounds
+    if max(abs(minx), abs(maxx)) <= 180 and max(abs(miny), abs(maxy)) <= 90:
+        return gdf.set_crs('EPSG:4326', allow_override=True)
+    if not wtg_coords:
+        return gdf
+    lon = sum(v[0] for v in wtg_coords.values()) / len(wtg_coords)
+    lat = sum(v[1] for v in wtg_coords.values()) / len(wtg_coords)
+    epsg = (32700 if lat < 0 else 32600) + int((lon + 180) // 6) + 1
+    return gdf.set_crs(f'EPSG:{epsg}', allow_override=True)
+
+
 def _ordinal(n: int) -> str:
     """Return ordinal string for integer n, e.g. 1 → '1st', 3 → '3rd'."""
     suffix = ('th' if 11 <= n % 100 <= 13
@@ -534,6 +562,7 @@ def _render_wtg_map(ax, fig, wtg_coords: dict, wtgs: list[dict],
         target_crs = 'EPSG:3857' if coord_is_meters else 'EPSG:4326'
         for gdf in shapes:
             try:
+                gdf = _assume_crs(gdf, wtg_coords)
                 gdf_proj = gdf.to_crs(target_crs) if gdf.crs is not None else gdf
                 gdf_proj.plot(ax=ax,
                               facecolor=(1.0, 1.0, 1.0, 0.20),
