@@ -950,7 +950,17 @@ def _hmerge_row(tbl, row_idx: int, col_start: int, col_end: int):
 # ─────────────────────────────────────────────────────────────────────────────
 
 COVER_TITLE_PT     = 27.0   # template's cover title size
-COVER_TITLE_MIN_PT = 20.0   # floor when shrinking a long title to one line (== tier-2 size)
+COVER_TITLE_MIN_PT = 14.0   # hard floor when shrinking a long title. Deliberately
+                            # below tier 2's 20pt: a title smaller than its own
+                            # subtitle still beats one that overlaps it.
+
+# Text-block geometry [inches], measured off the branded reference cover. The
+# layout's own 'Straight Connector' rule sits at 2.297"; the three tiers stack
+# above it. A single-line title sits at COVER_TITLE_TOP — extra wrapped lines
+# grow *upward* from there so the last line always stops just above tier 2.
+COVER_TITLE_TOP = 1.167
+COVER_TIER2_TOP = 1.639
+COVER_TIER3_TOP = 2.042
 
 _NARROW_CHARS = set("iljItf.,;:'\"|!()[]{}-")
 _WIDE_CHARS   = set("MWmw@%")
@@ -978,13 +988,19 @@ def _est_text_width_in(text: str, pt: float, bold: bool = False) -> float:
     return total * (1.06 if bold else 1.0)
 
 
-def _fit_one_line_pt(text: str, box_w_in: float,
-                     pt: float, min_pt: float) -> float:
-    """Largest size ≤ `pt` (floor `min_pt`) that keeps `text` on one line."""
-    size = pt
-    while size > min_pt and _est_text_width_in(text, size, True) > box_w_in:
+def _fit_title_pt(text: str, box_w_in: float, avail_h_in: float) -> tuple[float, int]:
+    """Largest title size that fits the space above tier 2, with its line count.
+
+    Prefers one line at the full template size; if the text is too long, it
+    shrinks — first far enough to wrap into a line count whose total height
+    still clears tier 2. Returns (size_pt, lines).
+    """
+    size = COVER_TITLE_PT
+    while True:
+        lines  = max(1, math.ceil(_est_text_width_in(text, size, True) / box_w_in))
+        if lines * size * 1.25 / 72 <= avail_h_in or size <= COVER_TITLE_MIN_PT:
+            return size, lines
         size -= 0.5
-    return max(size, min_pt)
 
 
 def add_cover_slide(prs: Presentation, title: str,
@@ -1003,9 +1019,8 @@ def add_cover_slide(prs: Presentation, title: str,
     # a title that wraps grows *upward* out of the box and collides with the
     # tiers below. Widen it to the full text column, anchor to the top, and let
     # the text flow downward from a fixed top edge.
-    title_ph  = None
-    title_pt  = COVER_TITLE_PT
-    title_top = None
+    title_ph = None
+    title_pt = COVER_TITLE_PT
     for ph in slide.placeholders:
         if ph.placeholder_format.idx == 0:
             ph.width = Inches(max(ph.width / 914400, RM - ph.left / 914400))
@@ -1014,30 +1029,31 @@ def add_cover_slide(prs: Presentation, title: str,
             tf.vertical_anchor = MSO_ANCHOR.TOP
             ph.text = title
             box_w = ph.width / 914400
-            title_pt = _fit_one_line_pt(title, box_w, COVER_TITLE_PT,
-                                        COVER_TITLE_MIN_PT)
-            for para in ph.text_frame.paragraphs:
+            # Everything from the header band down to tier 2 is the title's
+            # to use — the fit has to be vertical, not just one-line-or-not.
+            avail_h = COVER_TIER2_TOP - (HDR_H + 0.10) - 0.02
+            title_pt, lines = _fit_title_pt(title, box_w, avail_h)
+            for para in tf.paragraphs:
                 for run in para.runs:
                     run.font.bold = True
                     run.font.size = Pt(title_pt)
+
+            line_h = title_pt * 1.25 / 72
+            # Grow upward, never down into tier 2 — but stay clear of the
+            # master's header band.
+            title_top = max(COVER_TITLE_TOP - (lines - 1) * line_h, HDR_H + 0.10)
+            ph.top    = Inches(title_top)
+            ph.height = Inches(max(ph.height / 914400, lines * line_h))
             title_ph  = ph
-            title_top = ph.top / 914400
             break
 
-    # Compute sub-heading positions from where the title text actually ends
+    # Tiers 2 and 3 are pinned to the brand geometry, not to the title box, so
+    # a wrapping title can never push them down onto the template's rule.
     H = prs.slide_height.inches
-    if title_ph is not None:
-        box_w     = title_ph.width / 914400
-        lines     = max(1, math.ceil(_est_text_width_in(title, title_pt, True) / box_w))
-        title_bot = title_top + lines * title_pt * 1.25 / 72
-        sub_x = title_ph.left / 914400
-        sub_w = box_w
-    else:
-        title_bot = 1.46
-        sub_x, sub_w = LM, RM - LM
-
-    sub_y    = min(title_bot + 0.10, H - 0.90)
-    subsub_y = min(sub_y + 0.44, H - 0.42)
+    sub_x = title_ph.left  / 914400 if title_ph is not None else LM
+    sub_w = title_ph.width / 914400 if title_ph is not None else RM - LM
+    sub_y    = min(COVER_TIER2_TOP, H - 0.90)
+    subsub_y = min(COVER_TIER3_TOP, H - 0.42)
 
     # ── Tier 2: subtitle (orange, bold) ──────────────────────────────────
     if subtitle:
