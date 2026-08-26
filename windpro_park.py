@@ -37,6 +37,7 @@ _NOISE_IMPORT_ERR = None
 try:
     from shared.acoustics import (
         compute_noise_grid as _compute_noise_grid,
+        overall_lwa as _overall_lwa,
         _build_elev_interp,
     )
     from shared.srtm import fetch_srtm_elevation as _fetch_srtm_elevation
@@ -454,7 +455,9 @@ def compute_noise_overlay(wtg_coords: dict, hub_height: float, Lw_bands: dict,
                            hr: float = 4.0, G: float = 0.5,
                            terrain_xyz=None,
                            use_terrain: bool = False,
-                           use_shielding: bool = False) -> dict | None:
+                           use_shielding: bool = False,
+                           source_label: str = '',
+                           uncertainty_db: float = 0.0) -> dict | None:
     """
     Compute a noise grid from WGS84 WTG coordinates.
 
@@ -468,6 +471,10 @@ def compute_noise_overlay(wtg_coords: dict, hub_height: float, Lw_bands: dict,
                     or None.  When None and use_terrain=True, SRTM is downloaded.
     use_terrain   : if False, flat terrain is assumed (fast).
     use_shielding : apply ISO 9613-2 §8 terrain barrier attenuation.
+    source_label  : name of the sound power curve, for the map legend.
+    uncertainty_db: flat margin already applied to `Lw_bands`, for the legend.
+                    Pass it so the map can say so — a deck built with a margin
+                    is otherwise indistinguishable from one without.
     """
     if not HAS_NOISE or not HAS_CTX or not wtg_coords:
         return None
@@ -528,7 +535,10 @@ def compute_noise_overlay(wtg_coords: dict, hub_height: float, Lw_bands: dict,
         ).reshape(xx_merc.shape)
 
         return {'xx': xx_merc, 'yy': yy_merc, 'noise_grid': noise_merc,
-                'epsg_utm': epsg_utm}
+                'epsg_utm': epsg_utm,
+                'source_label': source_label,
+                'uncertainty_db': uncertainty_db,
+                'lwa': _overall_lwa(Lw_bands)}
     except Exception:
         return None
 
@@ -602,11 +612,27 @@ def _render_wtg_map(ax, fig, wtg_coords: dict, wtgs: list[dict],
                       manual=False, use_clabeltext=True)
 
             if legend_lines:
-                ax.legend(handles=legend_lines, loc='lower right',
-                          fontsize=4.5, framealpha=0.6,
-                          title='Noise', title_fontsize=4.5,
-                          facecolor='#1e2a3a', labelcolor='white',
-                          edgecolor='white')
+                # Spell out which curve produced these contours, its overall
+                # Lw,A and any uncertainty margin — without this a map built
+                # with a +1 dB(A) margin looks identical to one without.
+                title_lines = ['Noise']
+                if noise_overlay.get('source_label'):
+                    title_lines.append(str(noise_overlay['source_label']))
+                if noise_overlay.get('lwa') is not None:
+                    lwa_txt = f"Lw,A {noise_overlay['lwa']:.1f} dB(A)"
+                    margin  = noise_overlay.get('uncertainty_db') or 0.0
+                    if margin:
+                        lwa_txt += f' (incl. +{margin:.0f} dB(A))'
+                    title_lines.append(lwa_txt)
+                leg = ax.legend(handles=legend_lines, loc='lower right',
+                                fontsize=4.5, framealpha=0.6,
+                                title='\n'.join(title_lines), title_fontsize=4.5,
+                                facecolor='#1e2a3a', labelcolor='white',
+                                edgecolor='white')
+                # labelcolor doesn't reach the title — it would render black
+                # on the dark legend face
+                leg.get_title().set_color('white')
+                leg.get_title().set_horizontalalignment('left')
         except Exception:
             pass
 
