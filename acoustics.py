@@ -194,6 +194,25 @@ def overall_lwa(Lw_bands: dict) -> float:
     return 10.0 * np.log10(max(lwa_energy, 1e-30))
 
 
+def apply_lw_uncertainty(Lw_bands: dict, margin_db: float) -> dict:
+    """Add a flat uncertainty margin to every populated sound power band.
+
+    The OEM/guideline uncertainty convention: a flat allowance on the source
+    spectrum. ISO 9613-2 is linear in Lw, so +N dB here is exactly +N dB at
+    every receptor — no re-weighting or energy summing is needed. Mirrors the
+    "add an octave to LWA" workbook (per-band Lwa + margin, then re-summed).
+
+    Bands equal to 0.0 are **no-data** (see `third_oct_to_octave`) and are left
+    untouched — offsetting one would turn a blank band into a real one.
+
+    Apply this **once**, where the source modes (preset / CSV / manual)
+    converge; applying it per-mode would double-count or silently miss a mode.
+    """
+    if not margin_db or not Lw_bands:
+        return dict(Lw_bands)
+    return {f: (v + margin_db if v else v) for f, v in Lw_bands.items()}
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # ISO 9613-2 ground effect — vectorised
 # ══════════════════════════════════════════════════════════════════════════════
