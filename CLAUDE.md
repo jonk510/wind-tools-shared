@@ -25,6 +25,11 @@ next touched.
   bounded caches + per-batch retry).
 - `timezone_lookup.py` — `get_timezone(lat, lon)` (TimezoneFinder wrapper).
 - `csv_loader.py` — `load_csv` (BOM strip + delimiter auto-detect).
+- `csv_export.py` — `csv_bytes` / `write_csv` / `CSV_ENCODING`: the **only**
+  way any tool should render a user-facing CSV. Encodes `utf-8-sig` so Excel
+  decodes UTF-8 on double-click; plain `.encode()` (or passing a `str` to
+  `st.download_button`) makes Excel fall back to the ANSI codepage and turns
+  `°C` into `Â°C`, `—` into `â€”`, `R²` into `RÂ²`.
 - `geo_loaders.py` — shapefile / KMZ point loaders.
 - `epsg_selector.py` — Streamlit EPSG picker with MGA presets.
 - `wtg_presets.py` — power curves + WTG acoustic spectra (from `data/*.xlsx`).

@@ -140,6 +140,26 @@ def _():
     assert isinstance(data, (bytes, bytearray)) and data[:2] == b"PK"
 
 
+@check("csv_export: Excel-safe CSV bytes carry the UTF-8 BOM")
+def _():
+    import pandas as pd
+    from shared.csv_export import csv_bytes, CSV_ENCODING
+    BOM = b"\xef\xbb\xbf"
+    assert CSV_ENCODING == "utf-8-sig"
+    # DataFrame with a degree sign in a column name
+    df = pd.DataFrame({"Temp \u00b0C": [1.0], "Dir \u00b0": [90.0]})
+    out = csv_bytes(df, index=False)
+    assert out.startswith(BOM)
+    assert out.decode("utf-8-sig").splitlines()[0] == "Temp \u00b0C,Dir \u00b0"
+    # str payload gets the BOM prepended, header lines land first
+    out = csv_bytes("a,b\n1,2\n", header="# R\u00b2 \u00d7 \u2014")
+    txt = out.decode("utf-8-sig")
+    assert out.startswith(BOM) and txt.startswith("# R\u00b2 \u00d7 \u2014\n")
+    # bytes payload is re-encoded, never double-encoded
+    assert csv_bytes("\u00b0C\n".encode("utf-8")) == BOM + "\u00b0C\n".encode("utf-8")
+    assert csv_bytes(BOM + "\u00b0C\n".encode("utf-8")).count(BOM) == 1
+
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} check(s) FAILED: {', '.join(FAILURES)}")
