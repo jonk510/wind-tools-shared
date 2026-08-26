@@ -18,6 +18,7 @@ CLI usage:
 """
 
 import io
+import math
 import re
 import sys
 from pathlib import Path
@@ -65,7 +66,7 @@ except ImportError:
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
-from pptx.enum.text import PP_ALIGN
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 from lxml import etree
 
@@ -893,6 +894,44 @@ def _hmerge_row(tbl, row_idx: int, col_start: int, col_end: int):
 # Cover slide
 # ─────────────────────────────────────────────────────────────────────────────
 
+COVER_TITLE_PT     = 27.0   # template's cover title size
+COVER_TITLE_MIN_PT = 20.0   # floor when shrinking a long title to one line (== tier-2 size)
+
+_NARROW_CHARS = set("iljItf.,;:'\"|!()[]{}-")
+_WIDE_CHARS   = set("MWmw@%")
+
+
+def _est_text_width_in(text: str, pt: float, bold: bool = False) -> float:
+    """Rough rendered width of `text` in inches for Arial at `pt`.
+
+    Coarse per-character advance estimate — python-pptx cannot measure text, and
+    this only needs to be good enough to decide line counts on the cover.
+    """
+    em    = pt / 72.0
+    total = 0.0
+    for ch in text:
+        if ch == ' ':
+            total += 0.28 * em
+        elif ch in _NARROW_CHARS:
+            total += 0.33 * em
+        elif ch in _WIDE_CHARS:
+            total += 0.87 * em
+        elif ch.isupper() or ch.isdigit():
+            total += 0.70 * em
+        else:
+            total += 0.55 * em
+    return total * (1.06 if bold else 1.0)
+
+
+def _fit_one_line_pt(text: str, box_w_in: float,
+                     pt: float, min_pt: float) -> float:
+    """Largest size ≤ `pt` (floor `min_pt`) that keeps `text` on one line."""
+    size = pt
+    while size > min_pt and _est_text_width_in(text, size, True) > box_w_in:
+        size -= 0.5
+    return max(size, min_pt)
+
+
 def add_cover_slide(prs: Presentation, title: str,
                     subtitle: str = '', subsubtitle: str = ''):
     """Add a branded cover slide — title placeholder + two textbox tiers."""
@@ -905,27 +944,44 @@ def add_cover_slide(prs: Presentation, title: str,
     slide = prs.slides.add_slide(layout)
 
     # ── Tier 1: title placeholder (idx=0) ────────────────────────────────
-    title_ph = None
+    # The template ships this placeholder narrow (4.8") and bottom-anchored, so
+    # a title that wraps grows *upward* out of the box and collides with the
+    # tiers below. Widen it to the full text column, anchor to the top, and let
+    # the text flow downward from a fixed top edge.
+    title_ph  = None
+    title_pt  = COVER_TITLE_PT
+    title_top = None
     for ph in slide.placeholders:
         if ph.placeholder_format.idx == 0:
+            ph.width = Inches(max(ph.width / 914400, RM - ph.left / 914400))
+            tf = ph.text_frame
+            tf.word_wrap = True
+            tf.vertical_anchor = MSO_ANCHOR.TOP
             ph.text = title
+            box_w = ph.width / 914400
+            title_pt = _fit_one_line_pt(title, box_w, COVER_TITLE_PT,
+                                        COVER_TITLE_MIN_PT)
             for para in ph.text_frame.paragraphs:
                 for run in para.runs:
                     run.font.bold = True
-            title_ph = ph
+                    run.font.size = Pt(title_pt)
+            title_ph  = ph
+            title_top = ph.top / 914400
             break
 
-    # Compute sub-heading positions relative to title placeholder bottom
+    # Compute sub-heading positions from where the title text actually ends
     H = prs.slide_height.inches
     if title_ph is not None:
-        title_bot = (title_ph.top + title_ph.height) / 914400
+        box_w     = title_ph.width / 914400
+        lines     = max(1, math.ceil(_est_text_width_in(title, title_pt, True) / box_w))
+        title_bot = title_top + lines * title_pt * 1.25 / 72
         sub_x = title_ph.left / 914400
-        sub_w = title_ph.width / 914400
+        sub_w = box_w
     else:
-        title_bot = 3.8
+        title_bot = 1.46
         sub_x, sub_w = LM, RM - LM
 
-    sub_y    = min(title_bot + 0.05, H - 0.90) - 0.591  # shift up 15 mm clear of template line
+    sub_y    = min(title_bot + 0.10, H - 0.90)
     subsub_y = min(sub_y + 0.44, H - 0.42)
 
     # ── Tier 2: subtitle (orange, bold) ──────────────────────────────────
