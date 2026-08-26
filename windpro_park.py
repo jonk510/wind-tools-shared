@@ -1019,11 +1019,18 @@ def add_cover_slide(prs: Presentation, title: str,
     # a title that wraps grows *upward* out of the box and collides with the
     # tiers below. Widen it to the full text column, anchor to the top, and let
     # the text flow downward from a fixed top edge.
-    title_ph = None
-    title_pt = COVER_TITLE_PT
+    title_ph   = None
+    title_pt   = COVER_TITLE_PT
+    title_left = LM
     for ph in slide.placeholders:
         if ph.placeholder_format.idx == 0:
-            ph.width = Inches(max(ph.width / 914400, RM - ph.left / 914400))
+            # Read the inherited position BEFORE writing any geometry: a
+            # placeholder with no explicit <a:xfrm> gets one the moment we set
+            # top/width, and its <a:off> x defaults to 0 — slamming the title
+            # against the slide edge and taking tiers 2/3 (which take their x
+            # from here) with it. Capture it, then write it back explicitly.
+            title_left = ph.left
+            ph.width = Inches(max(ph.width / 914400, RM - title_left / 914400))
             tf = ph.text_frame
             tf.word_wrap = True
             tf.vertical_anchor = MSO_ANCHOR.TOP
@@ -1043,6 +1050,7 @@ def add_cover_slide(prs: Presentation, title: str,
             # master's header band.
             title_top = max(COVER_TITLE_TOP - (lines - 1) * line_h, HDR_H + 0.10)
             ph.top    = Inches(title_top)
+            ph.left   = title_left          # restore: setting top zeroed it
             ph.height = Inches(max(ph.height / 914400, lines * line_h))
             title_ph  = ph
             break
@@ -1050,8 +1058,8 @@ def add_cover_slide(prs: Presentation, title: str,
     # Tiers 2 and 3 are pinned to the brand geometry, not to the title box, so
     # a wrapping title can never push them down onto the template's rule.
     H = prs.slide_height.inches
-    sub_x = title_ph.left  / 914400 if title_ph is not None else LM
-    sub_w = title_ph.width / 914400 if title_ph is not None else RM - LM
+    sub_x = title_left / 914400
+    sub_w = title_ph.width / 914400 if title_ph is not None else RM - sub_x
     sub_y    = min(COVER_TIER2_TOP, H - 0.90)
     subsub_y = min(COVER_TIER3_TOP, H - 0.42)
 
