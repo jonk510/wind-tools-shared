@@ -169,20 +169,41 @@ _NOISE_COLOURS = [
 def third_oct_to_octave(third_oct: dict, a_weighted: bool = False) -> dict:
     """Energy-sum 1/3-octave levels into octave bands.
 
-    a_weighted=True: inputs are Lwa (A-weighted) per band — each value is
-    un-A-weighted before summing so the returned dict contains unweighted Lw,
-    ready for the ISO 9613-2 propagation model which applies A-weighting itself.
+    Returns unweighted Lw per octave band, ready for the ISO 9613-2
+    propagation model (which applies A-weighting itself).
+
+    a_weighted=True: inputs are Lwa (A-weighted) per band. The sum is taken
+    over **A-weighted** energy and the parent octave's band-centre weighting is
+    then removed, so the octave band carries the same A-weighted energy as the
+    1/3-octave data it came from.
+
+    Why not un-A-weight each band first and sum that (the pre-2026-08-27
+    method)? Because A-weighting varies enormously across the 63 Hz octave's
+    children — −70.4 dB at 10 Hz vs −22.5 dB at 80 Hz. Un-weighting a 10 Hz
+    entry of 59.9 dB(A) yields 130.3 dB unweighted, which swamps the octave;
+    propagation then re-weights the whole band at 63 Hz's −26.2 dB and hands
+    ~44 dB of that weighting back. On a Nordex N175 sheet (data from 10 Hz)
+    that over-stated the 63 Hz octave by 16.6 dB and receptor levels by up to
+    9.6 dB(A) at 3 km. Summing A-weighted energy is invariant to this: the
+    overall Lw,A of the result equals a direct energy sum of the source Lwa.
+
+    Sub-44.5 Hz bands are still folded into 63 Hz rather than propagated
+    separately — ISO 9613-2 defines no absorption or ground coefficients below
+    63 Hz — but they now contribute only their true (negligible) A-weighted
+    energy.
     """
     energy = {f: 0.0 for f in OCTAVE_BANDS}
     for freq, val in third_oct.items():
         parent = THIRD_OCT_TO_OCT.get(int(freq))
         if parent is not None and float(val) > 0.0:
-            # 0/blank = no data for that band; un-A-weighting a 0.0 Lwa entry
-            # would otherwise inject +70 dB of phantom infrasound energy
-            lw = float(val)
-            if a_weighted:
-                lw -= A_WEIGHTING_THIRD_OCT.get(int(freq), 0.0)
-            energy[parent] += 10.0 ** (lw / 10.0)
+            # 0/blank = no data for that band; treating a 0.0 Lwa entry as real
+            # would inject phantom infrasound energy
+            energy[parent] += 10.0 ** (float(val) / 10.0)
+    if a_weighted:
+        # Sum was over A-weighted energy — strip the parent's band-centre
+        # weighting so the caller still receives unweighted Lw.
+        return {f: 10.0 * np.log10(max(e, 1e-30)) - A_WEIGHTING[f]
+                for f, e in energy.items()}
     return {f: 10.0 * np.log10(max(e, 1e-30)) for f, e in energy.items()}
 
 
