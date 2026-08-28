@@ -9,7 +9,7 @@ generated PDF updates the next time it is built.
 
 What lives here
 ---------------
-* **Design tokens** — the colour palette (``PINE``, ``GREEN``, …), page geometry
+* **Design tokens** — the colour palette (``PINE``, ``ACCENT``, …), page geometry
   (``A4_PORTRAIT`` / ``A4_LANDSCAPE``, ``MARGIN_L`` / ``MARGIN_R`` / ``CONTENT_W``),
   the resource colormap, and the matplotlib ``RCPARAMS`` font stack.
 * **Layout primitives** — orientation-agnostic helpers that draw onto a figure in
@@ -28,7 +28,7 @@ letting every report say the right thing.
 Usage
 -----
     from shared.report_style import (
-        PINE, GREEN, A4_PORTRAIT, MARGIN_L as ML, CONTENT_W as AVAIL,
+        PINE, ACCENT, A4_PORTRAIT, MARGIN_L as ML, CONTENT_W as AVAIL,
         apply_rcparams, new_page, page_chrome, section_band, h1, para,
         bullet, render_table, chart_style,
     )
@@ -50,24 +50,32 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 
 # ── Design tokens: colour palette ─────────────────────────────────────────────
-# Deep pine + emerald accent — a print-friendly take on the tools' on-screen
-# terminal-green brand. Edit these to restyle every report at once.
-BLACK   = "#101614"
-BODY    = "#26332C"   # body text
-BORDER  = "#D9E3DC"   # hairline rules / table gridlines
-CAPTION = "#55645B"   # captions
+# Dark navy + gold — the PowerPoint deck's brand, carried into the PDF reports
+# so a report and a deck from the same project read as one set. Hexes are taken
+# from shared/windpro_park.py: DARK_NAVY #0F243E, NAVY #24457E, ORANGE #EB9E05.
+# Edit these to restyle every report at once.
+#
+# ACCENT is the brand highlight (rules, chips, markers). GREEN is *semantic* —
+# it means "pass" in a compliance table — so the two must stay separate: making
+# the accent green again would print compliant receptors in the brand colour,
+# and painting GREEN orange would make a passing row look like a warning.
+BLACK   = "#0B1017"
+BODY    = "#1F2A38"   # body text
+BORDER  = "#D6DEE8"   # hairline rules / table gridlines
+CAPTION = "#5A6875"   # captions
 WHITE   = "#FFFFFF"
-LIGHT   = "#F2F7F3"
-MIDGREY = "#7C8A81"   # muted / running-header text
-NAVY    = "#1C5E40"   # primary emphasis / chart series (forest green)
-SLATE   = "#93A99B"   # secondary chart series (sage)
-AMBER   = "#C4841D"
-RED     = "#B4423A"
-TEAL    = "#31816B"
-PINE    = "#12382A"   # darkest brand green — bands, cover, table headers
-GREEN   = "#2FA96C"   # bright accent — rules, chips, markers
-MINT    = "#EAF4ED"   # tinted panel fill
-ZEBRA   = "#F3F9F5"   # alternating table row fill
+LIGHT   = "#F3F6FA"
+MIDGREY = "#7C8A99"   # muted / running-header text
+NAVY    = "#24457E"   # primary emphasis / chart series (deck accent1)
+SLATE   = "#8FA3BE"   # secondary chart series (blue-grey)
+AMBER   = "#B07A10"   # semantic: caution band — deliberately deeper than ACCENT
+RED     = "#B4423A"   # semantic: exceedance
+GREEN   = "#2F7D4F"   # semantic: compliant / pass
+TEAL    = "#2A6E8F"
+PINE    = "#0F243E"   # darkest brand navy — bands, cover, table headers
+ACCENT  = "#EB9E05"   # brand gold — rules, chips, markers
+MINT    = "#EAEFF7"   # tinted panel fill
+ZEBRA   = "#F5F8FC"   # alternating table row fill
 
 # ── Design tokens: page geometry ──────────────────────────────────────────────
 A4_PORTRAIT  = (8.27, 11.69)
@@ -147,7 +155,7 @@ def content_rule(fig, y):
 # ── Page chrome (running header + footer) ─────────────────────────────────────
 
 def page_chrome(fig, header_left="", section="", page_label="",
-                disclaimer="", accent=GREEN):
+                disclaimer="", accent=ACCENT):
     """Consistent running header + footer on every page.
 
     Draws a brand accent strip across the top, a running header
@@ -186,7 +194,7 @@ def section_band(fig, y_top, height, title, subtitle="", number=""):
     ax = panel(fig, [0, y_top - height, 1, height], PINE)
     # Accent bar just left of the content column.
     ax.add_patch(plt.Rectangle((ML - 0.014, 0.16), 0.005, 0.68,
-                               transform=ax.transAxes, color=GREEN,
+                               transform=ax.transAxes, color=ACCENT,
                                clip_on=False))
     t = f"{number}   {title}" if number else title
     ax.text(ML, 0.65 if subtitle else 0.50, t, transform=ax.transAxes,
@@ -203,7 +211,7 @@ def h1(fig, y, text, number=""):
     label = f"{number}   {text}" if number else text
     fig.text(ML, y, label, fontsize=12.5, color=PINE, fontweight="bold", va="top")
     y -= 0.024
-    rule(fig, y + 0.005, color=GREEN,  x0=ML,          width=0.052,         lw=0.0018)
+    rule(fig, y + 0.005, color=ACCENT, x0=ML,          width=0.052,         lw=0.0018)
     rule(fig, y + 0.005, color=BORDER, x0=ML + 0.052,  width=AVAIL - 0.052)
     return y - 0.012
 
@@ -233,7 +241,7 @@ def bullet(fig, y, text, width=90):
     lines = textwrap.wrap(text, width)
     if not lines:
         return y
-    fig.text(ML + 0.010, y, "•", fontsize=9, color=GREEN, va="top", fontweight="bold")
+    fig.text(ML + 0.010, y, "•", fontsize=9, color=ACCENT, va="top", fontweight="bold")
     fig.text(ML + 0.022, y, lines[0], fontsize=9, color=BODY, va="top")
     y -= 0.0155
     for cont in lines[1:]:
