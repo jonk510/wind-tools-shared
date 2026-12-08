@@ -2,9 +2,9 @@
 
 Shared library backing all the wind/solar Streamlit tools. Installed by each
 tool via a pinned `git+https://…wind-tools-shared.git@<commit>` in its
-`requirements.txt`. **Current pin: `03a736f`** — both windpro tools
+`requirements.txt`. **Current pin: `180343c`** — both windpro tools
 (WP_park_summary, WP_park_noise_summary) repinned 2026-12-08 (curtailed PARK
-PDF support + curtailment appendix slide + new DEFAULT_LOSSES 3.0/2.0/1.5/1.5
+PDF support + appendix: generation profile/roses + curtailment slides + new DEFAULT_LOSSES 3.0/2.0/1.5/1.5
 + per-page memory release in `extract()`; don't hold pdfplumber
 pages open — several 50-page PDFs blew Streamlit Cloud's ~1 GB limit). wind_noise_analyser is on `8a18e38` (needs `report_style`),
 era5_gwa_wind_tool on `ec673fc` (report_style), and the other remote tools
