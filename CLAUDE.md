@@ -2,11 +2,11 @@
 
 Shared library backing all the wind/solar Streamlit tools. Installed by each
 tool via a pinned `git+https://…wind-tools-shared.git@<commit>` in its
-`requirements.txt`. **Current pin: `8a18e38`** (wind_noise_analyser — it needs
-`report_style` for its PDF report, which postdates `34564f3`); the 2 windpro
-tools are still on `34564f3`, era5_gwa_wind_tool on `ec673fc` (report_style),
-and the other remote tools remain on `6227f2f`/`ac91265` — repin lazily when
-next touched.
+`requirements.txt`. **Current pin: `deff294`** — both windpro tools
+(WP_park_summary, WP_park_noise_summary) repinned 2026-12-08 for curtailed
+PARK PDF support. wind_noise_analyser is on `8a18e38` (needs `report_style`),
+era5_gwa_wind_tool on `ec673fc` (report_style), and the other remote tools
+remain on `6227f2f`/`ac91265` — repin lazily when next touched.
 
 ## Modules
 - `style.py` — `apply_theme()`, `page_header()`, `plotly_dark_layout()` (the
@@ -41,7 +41,11 @@ next touched.
   maps/charts, python-pptx `build()`, CLI `main(folder=...)`). Superset with
   noise-overlay code import-guarded via `HAS_NOISE` (imports `acoustics`+`srtm`),
   so the noise-less results_summary tool imports it without acoustics deps. Both
-  windpro tools keep a thin `park_summary.py` shim.
+  windpro tools keep a thin `park_summary.py` shim. Per-WTG rows go through
+  `_parse_wtg_row()`, which handles numbered (`1Yes …`) and named (`WT01 Yes …`)
+  WTGs, the "other losses" layout and the curtailed layout (extra
+  `Curtailment loss [%]` column). Add any new PDF layout there + a
+  `tests/self_check.py` case.
 - `fulcrum/` — Fulcrum3D SODAR/FlightDECK loader subpackage.
 - `tests/self_check.py` — offline checks for the pure-logic helpers.
 
@@ -61,8 +65,9 @@ next touched.
 ## Deploy workflow (changing shared)
 1. Commit + push shared. 2. Repin each dependent's `requirements.txt` to the new
 commit. 3. Commit + push each dependent (Streamlit Cloud re-clones HEAD of the
-pinned URL). The 3 windpro/noise tools are on `34564f3`; the other 5 remote
-tools remain on `6227f2f` (repin lazily when next touched).
+pinned URL). Current pins are listed at the top of this file. Rewrite each pin
+line wholesale (never `sed` the old sha) and run the dependent's self-check
+against the installed pin before pushing.
 
 ## Modules with root-level .py (packaging note)
 New single-file modules (e.g. `acoustics.py`, `windpro_park.py`) at the repo
