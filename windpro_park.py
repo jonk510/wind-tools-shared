@@ -316,6 +316,81 @@ def _extract_curtailment(pages: dict, prod: str, full: str) -> dict:
     return out
 
 
+_ROW13_RE = re.compile(r'^(\d{1,2}|Grand Total)\s+((?:[\d,]+\.?\d*\s+){12}[\d,]+\.?\d*)\s*$')
+_WIND_ROW_RE = re.compile(
+    r'^\s*\d{1,2}\s+([A-Z]{1,3})\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*$')
+
+
+def _extract_profiles(pages: dict, prod: str) -> dict:
+    """
+    Generation profile + rose data for the appendix (keys present only when
+    found):
+      monthly_mwh  : 12 monthly totals [MWh]           (Time varying AEP)
+      diurnal_mw   : 24 hourly means [MW], hour 0–23   (Time varying AEP)
+      sectors      : 12 sector labels
+      energy_gross / energy_net : per-sector MWh       (Production Analysis)
+      wind_freq / wind_ws : per-sector frequency [%] and free mean wind
+                     speed [m/s], averaged over the WTG wind-data pages
+      wind_pages   : number of WTG wind-data pages averaged
+    """
+    out: dict = {}
+
+    # ── Time varying AEP: month × hour tables (MWh first, then MW) ─────────
+    mwh_rows, mw_rows = {}, {}
+    for text in pages.values():
+        if 'Time varying AEP' not in text or 'Hour/Month' not in text:
+            continue
+        table = None
+        for ln in text.splitlines():
+            s = ln.strip()
+            if s == '[MWh]':
+                table = mwh_rows
+            elif s == '[MW]':
+                table = mw_rows
+            elif table is not None:
+                m = _ROW13_RE.match(s)
+                if m:
+                    key = m.group(1) if m.group(1) == 'Grand Total' else int(m.group(1))
+                    table.setdefault(key, [float(v.replace(',', ''))
+                                           for v in m.group(2).split()])
+        if mwh_rows:
+            break
+    if 'Grand Total' in mwh_rows:
+        out['monthly_mwh'] = mwh_rows['Grand Total'][:12]
+    if all(h in mw_rows for h in range(24)):
+        out['diurnal_mw'] = [mw_rows[h][12] for h in range(24)]
+    elif all(h in mwh_rows for h in range(24)):
+        out['diurnal_mw'] = [mwh_rows[h][12] / 365.25 for h in range(24)]
+
+    # ── Energy rose: Production Analysis per-sector rows ───────────────────
+    m = re.search(r'^Sector\s+(.*)$', prod, re.M)
+    if m:
+        sectors = re.findall(r'\d+\s+([A-Z]{1,3})\b', m.group(1))
+        n = len(sectors)
+        gross = (_sector_row(prod, 'Gross [MWh]')
+                 or _sector_row(prod, 'Model based energy [MWh]'))
+        net = _sector_row(prod, 'Resulting energy [MWh]')
+        if n and gross and net and len(gross) == len(net) == n + 1:
+            out.update(sectors=sectors, energy_gross=gross[:n], energy_net=net[:n])
+
+    # ── Wind rose: per-WTG "Wind data for site" tables, averaged ───────────
+    tables = []
+    for text in pages.values():
+        if 'Wind Data Analysis' not in text:
+            continue
+        rows = [r.groups() for r in map(_WIND_ROW_RE.match, text.splitlines()) if r]
+        if len(rows) >= 8:
+            tables.append(rows)
+    if tables:
+        n = len(tables[0])
+        tables = [t for t in tables if len(t) == n]
+        out['wind_sectors'] = [r[0] for r in tables[0]]
+        out['wind_ws'] = [float(np.mean([float(t[i][1]) for t in tables])) for i in range(n)]
+        out['wind_freq'] = [float(np.mean([float(t[i][3]) for t in tables])) for i in range(n)]
+        out['wind_pages'] = len(tables)
+    return out
+
+
 def _min_spacing_d(wtg_coords: dict, rotor_m: float) -> float | None:
     """Minimum inter-WTG distance as a multiple of rotor diameter."""
     if len(wtg_coords) < 2 or not rotor_m:
@@ -472,6 +547,9 @@ def extract(pdf_path: str) -> dict:
         # ── Curtailment detail (appendix slide) ───────────────────────────
         if _is_curtailed(d):
             d['curtailment'] = _extract_curtailment(pages, prod, full)
+
+        # ── Generation profiles + roses (appendix slide) ──────────────────
+        d['profile'] = _extract_profiles(pages, prod)
 
         # ── WTG coordinates (lon/lat) from coordinate/description pages ──────
         coord_re = re.compile(
@@ -1079,6 +1157,125 @@ def curtailment_hours_chart_bytes(hours: dict, modes: list[str], wtg_nums: list[
     return _fig_png(fig)
 
 
+_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+           'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+
+def monthly_chart_bytes(monthly_mwh: list[float],
+                        width_in: float, height_in: float) -> bytes:
+    """Monthly net energy [GWh] bars with the monthly mean."""
+    gwh = [v / 1000 for v in monthly_mwh]
+    fig, ax = _chart_axes(width_in, height_in)
+    ax.bar(range(12), gwh, color='#24457E', edgecolor='white', linewidth=0.3, zorder=3)
+    avg = sum(gwh) / 12
+    ax.axhline(avg, color='#EB9E05', linewidth=1.2, linestyle='--',
+               label=f'Mean  {avg:.1f} GWh', zorder=4)
+    for i, v in enumerate(gwh):
+        ax.text(i, v + max(gwh) * 0.02, f'{v:.0f}', ha='center', va='bottom',
+                fontsize=5.5, color='#35496A')
+    ax.legend(fontsize=6.5, frameon=False, loc='lower right',
+              bbox_to_anchor=(1.0, 0.98), borderaxespad=0)
+    ax.set_xticks(range(12))
+    ax.set_xticklabels(_MONTHS)
+    ax.set_ylabel('Net energy [GWh]', fontsize=7)
+    ax.set_ylim(0, max(gwh) * 1.15)
+    return _fig_png(fig)
+
+
+def diurnal_chart_bytes(diurnal_mw: list[float], total_mw: float | None,
+                        width_in: float, height_in: float) -> bytes:
+    """Mean output by hour of day [MW], capacity factor on the right axis."""
+    hrs = list(range(24))
+    fig, ax = _chart_axes(width_in, height_in)
+    ax.fill_between(hrs, diurnal_mw, color='#24457E', alpha=0.15, zorder=2)
+    ax.plot(hrs, diurnal_mw, color='#24457E', linewidth=1.6, marker='o',
+            markersize=2.5, zorder=3)
+    avg = sum(diurnal_mw) / 24
+    ax.axhline(avg, color='#EB9E05', linewidth=1.2, linestyle='--',
+               label=f'Mean  {avg:.0f} MW', zorder=4)
+    ax.legend(fontsize=6.5, framealpha=0.85, loc='lower left')
+    ax.set_xticks(range(0, 24, 3))
+    ax.set_xticklabels([f'{h:02d}:00' for h in range(0, 24, 3)])
+    ax.set_xlim(0, 23)
+    top = max(diurnal_mw) * 1.15
+    ax.set_ylim(0, top)
+    ax.set_xlabel('Hour of day', fontsize=7)
+    ax.set_ylabel('Mean output [MW]', fontsize=7)
+    if total_mw:
+        ax2 = ax.twinx()
+        ax2.set_ylim(0, top / total_mw * 100)
+        ax2.set_ylabel('Capacity factor [%]', fontsize=7)
+        ax2.tick_params(labelsize=6.5)
+    return _fig_png(fig)
+
+
+def _rose_axes(width_in: float, height_in: float, n: int):
+    """Round polar axes on the left of a wide figure; the right-hand strip is
+    left free for a colour bar or legend."""
+    fig = plt.figure(figsize=(width_in, height_in), dpi=150)
+    ax_h = 0.76
+    ax_w = ax_h * height_in / width_in
+    ax = fig.add_axes([0.10, 0.12, ax_w, ax_h], projection='polar')
+    ax.set_theta_zero_location('N')
+    ax.set_theta_direction(-1)
+    ax.set_xticks(np.radians(np.arange(n) * 360 / n))
+    ax.tick_params(labelsize=6.5, pad=1)
+    ax.grid(alpha=0.35, linewidth=0.4)
+    ax.set_facecolor('#F4F6F9')
+    ax.set_rlabel_position(315)      # NW: usually the quietest sector
+    fig.patch.set_facecolor('white')
+    return fig, ax, 0.10 + ax_w          # right edge of the rose (fig fraction)
+
+
+def _rose_png(fig) -> bytes:
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=150)
+    plt.close(fig)
+    buf.seek(0)
+    return buf.read()
+
+
+def wind_rose_bytes(sectors: list[str], freq: list[float], ws: list[float],
+                    width_in: float, height_in: float) -> bytes:
+    """Sector frequency [%] bars, coloured by free mean wind speed."""
+    n = len(sectors)
+    fig, ax, right = _rose_axes(width_in, height_in, n)
+    theta = np.radians(np.arange(n) * 360 / n)
+    norm = mcolors.Normalize(vmin=min(ws), vmax=max(ws))
+    ax.bar(theta, freq, width=np.radians(360 / n) * 0.9,
+           color=plt.cm.viridis(norm(ws)), edgecolor='white', linewidth=0.5, zorder=3)
+    ax.set_xticklabels(sectors)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:.0f}%'))
+    ax.tick_params(axis='y', labelsize=5.5)
+    cax = fig.add_axes([right + 0.10, 0.22, 0.025, 0.56])
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap='viridis'), cax=cax)
+    cb.set_label('Mean wind speed [m/s]', fontsize=6.5)
+    cb.ax.tick_params(labelsize=6)
+    return _rose_png(fig)
+
+
+def energy_rose_bytes(sectors: list[str], gross: list[float], net: list[float],
+                      width_in: float, height_in: float) -> bytes:
+    """Share of annual net energy per sector [%]: net bars, gross outline."""
+    n = len(sectors)
+    fig, ax, right = _rose_axes(width_in, height_in, n)
+    theta = np.radians(np.arange(n) * 360 / n)
+    tot = sum(net) or 1
+    width = np.radians(360 / n) * 0.9
+    ax.bar(theta, [g / tot * 100 for g in gross], width=width, fill=False,
+           edgecolor='#35496A', linewidth=0.8, linestyle='--', zorder=3,
+           label='Gross (no loss)')
+    ax.bar(theta, [v / tot * 100 for v in net], width=width, color='#EB9E05',
+           edgecolor='white', linewidth=0.5, zorder=4, label='Net (after wake\n+ curtailment)')
+    ax.set_xticklabels(sectors)
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:.0f}%'))
+    ax.tick_params(axis='y', labelsize=5.5)
+    h, l = ax.get_legend_handles_labels()
+    fig.legend(h, l, fontsize=6.5, loc='center left',
+               bbox_to_anchor=(right + 0.06, 0.5), framealpha=0.85)
+    return _rose_png(fig)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # python-pptx helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1642,6 +1839,79 @@ def add_summary_slide(prs: Presentation, datasets: list[dict],
 # Appendix: curtailment summary (one slide per curtailed calculation)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _footnote(slide, text: str, note_h: float = 0.16):
+    tb = slide.shapes.add_textbox(Inches(LM), Inches(FOOT_Y - note_h),
+                                  Inches(RM - LM), Inches(note_h))
+    tb.text_frame.word_wrap = True
+    p = tb.text_frame.paragraphs[0]
+    p.text = text
+    p.font.size = Pt(6)
+    p.font.italic = True
+    p.font.name = FONT_NAME
+    p.font.color.rgb = GREY
+
+
+def _has_profile(d: dict) -> bool:
+    p = d.get('profile') or {}
+    return any(k in p for k in ('monthly_mwh', 'diurnal_mw', 'energy_net', 'wind_freq'))
+
+
+def add_profile_appendix_slide(prs: Presentation, d: dict, blank_layout):
+    """
+    Appendix slide: monthly + diurnal generation (top), wind rose + energy
+    rose (bottom).  Panels with no data in the PDF are left out.
+    """
+    p = d.get('profile', {})
+    cx0, cy0 = LM, HDR_H + 0.08
+    cw       = RM - LM
+    col_w    = cw * 0.49
+    col2_x   = cx0 + cw - col_w
+    lbl_h, note_h, gap = 0.20, 0.16, 0.08
+    row_h    = (FOOT_Y - note_h - cy0 - 2 * lbl_h - gap) / 2
+    row2_y   = cy0 + lbl_h + row_h + gap
+
+    slide = prs.slides.add_slide(blank_layout)
+    _set_slide_title(slide, f"Appendix · Generation Profile  ·  {d.get('calc_name', '')}")
+
+    def _place(png, x, y, w, h, square=False):
+        if square:                       # keep roses round, centred in the cell
+            side = min(w, h)
+            x, w, h = x + (w - side) / 2, side, side
+        slide.shapes.add_picture(io.BytesIO(png), Inches(x), Inches(y),
+                                 width=Inches(w), height=Inches(h))
+
+    if p.get('monthly_mwh'):
+        _mini_label(slide, 'Monthly Net Energy [GWh]', Inches(cx0), Inches(cy0), Inches(col_w))
+        _place(monthly_chart_bytes(p['monthly_mwh'], col_w * 0.95, row_h * 0.9),
+               cx0, cy0 + lbl_h, col_w, row_h)
+    if p.get('diurnal_mw'):
+        _mini_label(slide, 'Diurnal Profile — Mean Output by Hour',
+                    Inches(col2_x), Inches(cy0), Inches(col_w))
+        _place(diurnal_chart_bytes(p['diurnal_mw'], d.get('total_mw'),
+                                   col_w * 0.95, row_h * 0.9),
+               col2_x, cy0 + lbl_h, col_w, row_h)
+    if p.get('wind_freq'):
+        _mini_label(slide, 'Wind Rose — Frequency [%]',
+                    Inches(cx0), Inches(row2_y), Inches(col_w))
+        _place(wind_rose_bytes(p['wind_sectors'], p['wind_freq'], p['wind_ws'],
+                               col_w, row_h),
+               cx0, row2_y + lbl_h, col_w, row_h)
+    if p.get('energy_net'):
+        _mini_label(slide, 'Energy Rose — Share of Annual Energy [%]',
+                    Inches(col2_x), Inches(row2_y), Inches(col_w))
+        _place(energy_rose_bytes(p['sectors'], p['energy_gross'], p['energy_net'],
+                                 col_w, row_h),
+               col2_x, row2_y + lbl_h, col_w, row_h)
+
+    note = ('Source: WindPRO PARK Time varying AEP + Production Analysis. '
+            'Net of wake/curtailment, before loss assumptions.')
+    if p.get('wind_pages'):
+        n = p['wind_pages']
+        note += (f' Wind rose: free-stream values averaged over the {n} WTG '
+                 f'wind-data page{"s" if n != 1 else ""} in the PDF.')
+    _footnote(slide, note)
+
+
 def add_curtailment_appendix_slide(prs: Presentation, d: dict, blank_layout):
     """
     Appendix slide for a curtailed calc:
@@ -1825,8 +2095,11 @@ def build(pdf_paths: list[str],
     if datasets:
         add_summary_slide(prs, datasets, blank_layout, losses)
 
-    # Appendix: one curtailment slide per curtailed calculation
+    # Appendix, grouped per calculation: generation profile + roses, then
+    # (curtailed calcs only) the curtailment summary
     for data in datasets:
+        if _has_profile(data):
+            add_profile_appendix_slide(prs, data, blank_layout)
         if _is_curtailed(data) and data.get('curtailment'):
             add_curtailment_appendix_slide(prs, data, blank_layout)
 

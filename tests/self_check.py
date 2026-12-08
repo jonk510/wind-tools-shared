@@ -200,6 +200,32 @@ def _():
         "A B Mode N03": "N03", "A B Mode N04": "N04"}
 
 
+@check("windpro_park: generation-profile appendix data (monthly, diurnal, roses)")
+def _():
+    from shared.windpro_park import _extract_profiles
+    row = lambda h, v, tot=None: (f"{h} " + " ".join([f"{v:,.1f}"] * 12)
+                                  + f" {(v * 12 if tot is None else tot):,.1f}")
+    tv = "\n".join(["PARK - Time varying AEP", "Hour/Month 1 2 3 4 5 6 7 8 9 10 11 12 Grand Total", "[MWh]"]
+                   + [row(h, 1000.0) for h in range(24)] + [row("Grand Total", 24000.0),
+                   "Hour/Month 1 2 3 4 5 6 7 8 9 10 11 12 Grand Total", "[MW]"]
+                   + [row(h, 100.0 + h, tot=100.0 + h) for h in range(24)])  # MW: total col = mean
+    wind = "\n".join(["PARK - Wind Data Analysis"]
+                     + [f" {i} {s} {8.0 + i} 7.0 {f}" for i, (s, f) in
+                        enumerate(zip(["N", "NNE", "ENE", "E", "ESE", "SSE", "S", "SSW",
+                                       "WSW", "W", "WNW", "NNW"],
+                                      [5, 5, 10, 10, 10, 10, 10, 10, 10, 10, 5, 5]))]
+                     + ["All 9.6 9.1 100.0"])
+    prod = "\n".join(["Sector 0 N 1 NNE 2 ENE 3 E Total",
+                      "Gross [MWh] 10.0 20.0 30.0 40.0 100.0",
+                      "Resulting energy [MWh] 9.0 18.0 27.0 36.0 90.0"])
+    p = _extract_profiles({1: tv, 2: wind}, prod)
+    assert p["monthly_mwh"] == [24000.0] * 12
+    assert p["diurnal_mw"][0] == 100.0 and p["diurnal_mw"][23] == 123.0  # MW table wins
+    assert p["energy_net"] == [9.0, 18.0, 27.0, 36.0] and p["sectors"][3] == "E"
+    assert p["wind_freq"][2] == 10.0 and p["wind_ws"][0] == 8.0 and p["wind_pages"] == 1
+    assert _extract_profiles({}, "") == {}
+
+
 @check("csv_export: Excel-safe CSV bytes carry the UTF-8 BOM")
 def _():
     import pandas as pd
