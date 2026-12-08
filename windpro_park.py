@@ -29,6 +29,7 @@ matplotlib.use('Agg')
 import matplotlib.colors as mcolors
 import matplotlib.patches as mpatches
 import matplotlib.patheffects as mpe
+import matplotlib.ticker
 import matplotlib.pyplot as plt
 from matplotlib.path import Path as MplPath
 import pdfplumber
@@ -204,6 +205,117 @@ def _parse_wtg_row(line: str, has_other_losses: bool,
     return None
 
 
+# "Curtailment assumptions" rule row.  pdfplumber merges the WTG and rule
+# name columns ("WT01Noise 2 2 Noise <action> Time [..], WS [..] 33 0 0").
+_CURT_RULE_RE = re.compile(
+    r'^(?P<wtg>[A-Za-z_]*\d+)\s*(?P<name>.*?)\s(?P<idx>\d+)\s(?P<prio>\d+)\s'
+    r'(?P<type>\S+)\s(?P<action>.+?)\s(?P<cond>[A-Za-z]+\s?\[.*\])\s'
+    r'(?P<applied>\d+)\s(?P<not_applied>\d+)\s(?P<skipped>\d+)\s*$')
+
+
+def _sector_row(text: str, label: str) -> list[float] | None:
+    """Numbers on a Production Analysis row whose label starts with `label`."""
+    m = re.search(rf'^\s*-?{re.escape(label)}(.*)$', text, re.M)
+    if not m:
+        return None
+    return [float(n.replace(',', ''))
+            for n in re.findall(r'-?[\d,]*\d\.?\d*', m.group(1))]
+
+
+def _mode_labels(actions: list[str]) -> dict[str, str]:
+    """Shorten power-curve names to what differs between them
+    ('EN-182/7.8 SSPC: TTWF Mode N04' → 'N04')."""
+    words = [a.split() for a in actions]
+    if len(words) < 2:
+        return {a: a for a in actions}
+    n = 0
+    while all(len(w) > n + 1 for w in words) and len({w[n] for w in words}) == 1:
+        n += 1
+    return {a: ' '.join(w[n:]) for a, w in zip(actions, words)}
+
+
+def _extract_curtailment(pages: dict, prod: str, full: str) -> dict:
+    """
+    Curtailment detail for the appendix slide (empty dict if none).
+
+    Returns keys:
+      sectors      : 12 direction labels (N, NNE, …)
+      sector_pct   : park curtailment loss per sector [%]
+      by_type      : {type: (MWh, %)}  e.g. {'Noise': (18535.4, 1.5)}
+      hours        : {wtg_num: {mode: hours/yr}}  reduced-mode time per WTG
+      modes        : reduced modes in first-seen order
+      time_windows : distinct 'Time [..]' conditions
+      hours_per_step : scaling from rule counts to hours/yr (None if unknown)
+    """
+    out: dict = {}
+
+    # ── Directional split (Production Analysis, new WTGs) ──────────────────
+    m = re.search(r'^Sector\s+(.*)$', prod, re.M)
+    if m:
+        out['sectors'] = re.findall(r'\d+\s+([A-Z]{1,3})\b', m.group(1))
+    pct = _sector_row(prod, 'Decrease due to curtailments [%]')
+    if pct and out.get('sectors') and len(pct) == len(out['sectors']) + 1:
+        out['sector_pct'] = pct[:-1]
+
+    # Per-type breakdown: indented rows between the curtailment total and
+    # the wake row, e.g. "Noise [MWh] …" / "Noise [%] …"
+    by_type: dict = {}
+    lines = prod.splitlines()
+    for unit, idx in (('MWh', 0), ('%', 1)):
+        start = next((i for i, ln in enumerate(lines)
+                      if f'Decrease due to curtailments [{unit}]' in ln), None)
+        if start is None:
+            continue
+        for ln in lines[start + 1:]:
+            tm = re.match(rf'^\s*([A-Za-z][\w /-]*?)\s*\[{re.escape(unit)}\](.*)$', ln)
+            if not tm or ln.lstrip().startswith(('-', 'Decrease', 'Resulting')):
+                break
+            val = _last_number(tm.group(2))
+            by_type.setdefault(tm.group(1).strip(), [None, None])[idx] = val
+    if by_type:
+        out['by_type'] = {k: tuple(v) for k, v in by_type.items()}
+
+    # ── Rule table (Curtailment assumptions pages) ─────────────────────────
+    applied: dict = {}       # wtg_num -> {action: count}
+    actions: list = []
+    windows: list = []
+    for text in pages.values():
+        if 'Curtailment assumptions' not in text:
+            continue
+        for ln in text.splitlines():
+            rm = _CURT_RULE_RE.match(ln)
+            if not rm:
+                continue
+            num = int(re.search(r'\d+$', rm.group('wtg')).group())
+            act = rm.group('action').strip()
+            cnt = int(rm.group('applied'))
+            if act not in actions:
+                actions.append(act)
+            tw = re.search(r'Time\s?\[[^\]]*\]', rm.group('cond'))
+            if tw and tw.group() not in windows:
+                windows.append(tw.group())
+            if cnt:
+                per = applied.setdefault(num, {})
+                per[act] = per.get(act, 0) + cnt
+
+    if applied:
+        labels = _mode_labels(actions)
+        sm = re.search(r'Scaling factor from [\d.]+ years to 1 year:\s*([\d.]+)', full)
+        scale = float(sm.group(1)) if sm else None
+        out['hours_per_step'] = scale
+        f = scale if scale else 1.0
+        out['hours'] = {n: {labels[a]: c * f for a, c in per.items()}
+                        for n, per in applied.items()}
+        used = {a for per in applied.values() for a in per}
+        out['modes'] = sorted({labels[a] for a in actions if a in used},
+                              key=lambda m: [int(t) if t.isdigit() else t
+                                             for t in re.split(r'(\d+)', m)])
+    if windows:
+        out['time_windows'] = [w.replace('Time', '').strip(' []')
+                               .replace(';', '–') for w in windows]
+    return out
+
+
 def _min_spacing_d(wtg_coords: dict, rotor_m: float) -> float | None:
     """Minimum inter-WTG distance as a multiple of rotor diameter."""
     if len(wtg_coords) < 2 or not rotor_m:
@@ -342,6 +454,10 @@ def extract(pdf_path: str) -> dict:
             nums = re.findall(r'\d+\.\d+', m.group(1))
             d['wake_loss_pct'] = float(nums[-1]) if nums else None
 
+        # ── Curtailment detail (appendix slide) ───────────────────────────
+        if _is_curtailed(d):
+            d['curtailment'] = _extract_curtailment(pages, prod, full)
+
         # ── WTG coordinates (lon/lat) from coordinate/description pages ──────
         coord_re = re.compile(
             r'(?<![\d.])(\d+)\s*(?:New|Yes|No)?\s+([\d.]+)°\s*E\s+([-\d.]+)°\s*N'
@@ -411,6 +527,10 @@ def extract(pdf_path: str) -> dict:
             for w in d['wtgs']:
                 if w['wtg_num'] in remap:
                     w['wtg_num'] = remap[w['wtg_num']]
+            hrs = d.get('curtailment', {}).get('hours')
+            if hrs:
+                d['curtailment']['hours'] = {remap.get(k, k): v
+                                             for k, v in hrs.items()}
 
         # ── Minimum inter-WTG spacing ──────────────────────────────────────
         if d['wtg_coords'] and d.get('rotor_m'):
@@ -858,6 +978,90 @@ def wake_chart_bytes(wtgs: list[dict], avg_pct: float,
     plt.close(fig)
     buf.seek(0)
     return buf.read()
+
+
+_MODE_COLOURS = ['#EB9E05', '#24457E', '#C0392B', '#5B8C5A', '#8E6BBF', '#7F8C8D']
+
+
+def _chart_axes(width_in: float, height_in: float):
+    fig, ax = plt.subplots(figsize=(width_in, height_in), dpi=150)
+    ax.tick_params(labelsize=6.5)
+    ax.grid(axis='y', alpha=0.3, linewidth=0.4, zorder=0)
+    ax.set_facecolor('#F4F6F9')
+    fig.patch.set_facecolor('white')
+    return fig, ax
+
+
+def _fig_png(fig) -> bytes:
+    fig.tight_layout(pad=0.4)
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    buf.seek(0)
+    return buf.read()
+
+
+def curtailment_sector_chart_bytes(sectors: list[str], pct: list[float],
+                                   width_in: float, height_in: float) -> bytes:
+    """Park curtailment loss [%] per wind-direction sector."""
+    fig, ax = _chart_axes(width_in, height_in)
+    top = max(pct) if pct and max(pct) > 0 else 1
+    colours = [plt.cm.YlOrRd(0.25 + 0.7 * v / top) for v in pct]
+    ax.bar(range(len(pct)), pct, color=colours, edgecolor='white',
+           linewidth=0.3, zorder=3)
+    for i, v in enumerate(pct):
+        ax.text(i, v + top * 0.03, f'{v:.1f}', ha='center', va='bottom',
+                fontsize=5.5, color='#35496A')
+    ax.set_xticks(range(len(sectors)))
+    ax.set_xticklabels(sectors)
+    ax.set_xlabel('Wind direction sector', fontsize=7)
+    ax.set_ylabel('Curtailment loss [%]', fontsize=7)
+    ax.set_ylim(0, top * 1.25)
+    return _fig_png(fig)
+
+
+def curtailment_wtg_chart_bytes(wtgs: list[dict], avg_pct: float,
+                                width_in: float, height_in: float) -> bytes:
+    """Per-WTG curtailment loss [%] bar chart."""
+    ws   = sorted(wtgs, key=lambda w: w['wtg_num'])
+    nums = [w['wtg_num'] for w in ws]
+    vals = [w.get('curtailment_pct', 0.0) for w in ws]
+    top  = max(vals) if vals and max(vals) > 0 else 1
+    fig, ax = _chart_axes(width_in, height_in)
+    ax.bar(nums, vals, color=[plt.cm.YlOrRd(0.25 + 0.7 * v / top) for v in vals],
+           edgecolor='white', linewidth=0.3, zorder=3)
+    ax.axhline(avg_pct, color='#35496A', linewidth=1.2, linestyle='--',
+               label=f'Park  {avg_pct:.1f}%', zorder=4)
+    ax.legend(fontsize=6.5, framealpha=0.85, loc='upper right')
+    ax.set_xlabel('WTG', fontsize=7)
+    ax.set_ylabel('Curtailment loss [%]', fontsize=7)
+    ax.set_xlim(min(nums) - 0.8, max(nums) + 0.8)
+    ax.set_ylim(0, top * 1.25)
+    return _fig_png(fig)
+
+
+def curtailment_hours_chart_bytes(hours: dict, modes: list[str], wtg_nums: list[int],
+                                  width_in: float, height_in: float,
+                                  unit: str = 'h/yr') -> bytes:
+    """Stacked per-WTG time spent in each reduced mode."""
+    nums = sorted(wtg_nums)
+    fig, ax = _chart_axes(width_in, height_in)
+    bottom = np.zeros(len(nums))
+    for i, mode in enumerate(modes):
+        vals = np.array([hours.get(n, {}).get(mode, 0.0) for n in nums])
+        ax.bar(nums, vals, bottom=bottom, label=mode, zorder=3,
+               color=_MODE_COLOURS[i % len(_MODE_COLOURS)],
+               edgecolor='white', linewidth=0.3)
+        bottom += vals
+    ax.legend(fontsize=6.5, framealpha=0.85, loc='upper left',
+              ncol=min(len(modes), 6), title='Mode', title_fontsize=6.5)
+    ax.set_xlabel('WTG', fontsize=7)
+    ax.set_ylabel(f'Time in reduced mode [{unit}]', fontsize=7)
+    ax.set_xlim(min(nums) - 0.8, max(nums) + 0.8)
+    ax.set_ylim(0, (bottom.max() if bottom.size and bottom.max() > 0 else 1) * 1.55)
+    ax.yaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:,.0f}'))
+    return _fig_png(fig)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1420,6 +1624,117 @@ def add_summary_slide(prs: Presentation, datasets: list[dict],
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Appendix: curtailment summary (one slide per curtailed calculation)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def add_curtailment_appendix_slide(prs: Presentation, d: dict, blank_layout):
+    """
+    Appendix slide for a curtailed calc:
+      Left  – summary table + curtailment loss by direction
+      Right – per-WTG curtailment loss + time in each reduced mode
+    """
+    c    = d.get('curtailment', {})
+    wtgs = d.get('wtgs', [])
+
+    cx0, cy0 = LM, HDR_H + 0.08
+    cw, ch   = RM - LM, FOOT_Y - (HDR_H + 0.08)
+    left_w   = cw * 0.475
+    right_x  = cx0 + left_w + cw * 0.020
+    right_w  = RM - right_x
+    lbl_h    = 0.20
+    note_h   = 0.16
+
+    slide = prs.slides.add_slide(blank_layout)
+    _set_slide_title(slide, f"Appendix · Curtailment  ·  {d.get('calc_name', '')}")
+
+    # ── Summary table ─────────────────────────────────────────────────────
+    pct   = d.get('curtailment_loss_pct') or 0.0
+    mwh   = d.get('curtailment_mwh')
+    types = ', '.join(c.get('by_type', {})) or '-'
+    hours = c.get('hours', {})
+    unit  = 'h/yr' if c.get('hours_per_step') else 'steps'
+    n_curt = sum(1 for w in wtgs if w.get('curtailment_pct', 0) > 0)
+    worst  = max(wtgs, key=lambda w: w.get('curtailment_pct', 0), default=None)
+    sec, spct = c.get('sectors', []), c.get('sector_pct', [])
+    tot_h  = [sum(v.values()) for v in hours.values()]
+
+    rows = [
+        ('Curtailment type',     types),
+        ('Curtailment loss',     f"{pct:.1f}%" + (f"  ({mwh/1000:.1f} GWh/yr)" if mwh else '')),
+        ('Active period',        ', '.join(c.get('time_windows', [])) or 'All hours'),
+        ('Reduced modes used',   ', '.join(c.get('modes', [])) or '-'),
+        ('WTGs with loss',       f"{n_curt} of {len(wtgs)}"),
+        ('Highest WTG loss',     f"WTG {worst['wtg_num']} · {worst['curtailment_pct']:.1f}%"
+                                 if worst else '-'),
+        ('Most affected sector', f"{sec[spct.index(max(spct))]} · {max(spct):.1f}%"
+                                 if spct and sec else '-'),
+        ('Reduced-mode time (avg / WTG)',
+                                 f"{sum(tot_h)/len(wtgs):,.0f} {unit}" if tot_h and wtgs else '-'),
+    ]
+    row_h = 0.164
+    tbl_h = row_h * len(rows)
+    _mini_label(slide, 'Curtailment Summary', Inches(cx0), Inches(cy0), Inches(left_w))
+    tbl = slide.shapes.add_table(len(rows), 2, Inches(cx0), Inches(cy0 + lbl_h),
+                                 Inches(left_w), Inches(tbl_h)).table
+    half = int(Inches(left_w) * 0.50)
+    tbl.columns[0].width = half
+    tbl.columns[1].width = int(Inches(left_w)) - half
+    for ri, (label, value) in enumerate(rows):
+        hl = label == 'Curtailment loss'
+        _set_cell(tbl.cell(ri, 0), label, bg=DARK_NAVY, fg=ORANGE if hl else WHITE,
+                  bold=hl, size=8, align=PP_ALIGN.LEFT)
+        _set_cell(tbl.cell(ri, 1), value, bg=WHITE, fg=ORANGE if hl else BLACK,
+                  bold=hl, size=8)
+        tbl.rows[ri].height = Inches(row_h)
+
+    # ── Left lower: by direction ─────────────────────────────────────────
+    # Rendered table rows run ~0.20" (8 pt + cell margins), not row_h.
+    sec_y = cy0 + lbl_h + len(rows) * 0.20 + 0.10
+    sec_h = FOOT_Y - note_h - sec_y - lbl_h - 0.05
+    if sec and spct and sec_h > 0.5:
+        _mini_label(slide, 'Curtailment Loss by Direction [%]',
+                    Inches(cx0), Inches(sec_y), Inches(left_w))
+        png = curtailment_sector_chart_bytes(sec, spct, left_w * 0.95, sec_h * 0.9)
+        slide.shapes.add_picture(io.BytesIO(png), Inches(cx0), Inches(sec_y + lbl_h),
+                                 width=Inches(left_w), height=Inches(sec_h))
+
+    # ── Right: per-WTG loss + time in reduced modes ──────────────────────
+    half_h = (FOOT_Y - note_h - cy0 - 2 * lbl_h - 0.10) / 2
+    if wtgs:
+        _mini_label(slide, 'Per-WTG Curtailment Loss [%]',
+                    Inches(right_x), Inches(cy0), Inches(right_w))
+        png = curtailment_wtg_chart_bytes(wtgs, pct, right_w * 0.95, half_h * 0.9)
+        slide.shapes.add_picture(io.BytesIO(png), Inches(right_x), Inches(cy0 + lbl_h),
+                                 width=Inches(right_w), height=Inches(half_h))
+    if hours and c.get('modes'):
+        y2 = cy0 + lbl_h + half_h + 0.10
+        _mini_label(slide, f'Time in Reduced Modes [{unit}]',
+                    Inches(right_x), Inches(y2), Inches(right_w))
+        png = curtailment_hours_chart_bytes(
+            hours, c['modes'], [w['wtg_num'] for w in wtgs] or list(hours),
+            right_w * 0.95, half_h * 0.9, unit=unit)
+        slide.shapes.add_picture(io.BytesIO(png), Inches(right_x), Inches(y2 + lbl_h),
+                                 width=Inches(right_w), height=Inches(half_h))
+
+    # ── Footnote ─────────────────────────────────────────────────────────
+    scale = c.get('hours_per_step')
+    note = ('Source: WindPRO PARK Production Analysis and Curtailment assumptions. '
+            'Losses are calculated on wake-reduced wind speed. ')
+    note += (f'Reduced-mode time = rule time steps applied × {scale:.3f} '
+             '(PDF scaling factor), assuming hourly time steps.'
+             if scale else 'Reduced-mode time shown as raw rule time steps.')
+    tb = slide.shapes.add_textbox(Inches(cx0), Inches(FOOT_Y - note_h),
+                                  Inches(cw), Inches(note_h))
+    tb.text_frame.word_wrap = True
+    p = tb.text_frame.paragraphs[0]
+    p.text = note
+    p.font.size = Pt(6)
+    p.font.italic = True
+    p.font.name = FONT_NAME
+    p.font.color.rgb = GREY
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Public build() — called by both CLI and Streamlit app
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1494,6 +1809,11 @@ def build(pdf_paths: list[str],
     # divide by the calculation count)
     if datasets:
         add_summary_slide(prs, datasets, blank_layout, losses)
+
+    # Appendix: one curtailment slide per curtailed calculation
+    for data in datasets:
+        if _is_curtailed(data) and data.get('curtailment'):
+            add_curtailment_appendix_slide(prs, data, blank_layout)
 
     buf = io.BytesIO()
     prs.save(buf)
