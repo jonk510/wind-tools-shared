@@ -140,6 +140,36 @@ def _():
     assert isinstance(data, (bytes, bytearray)) and data[:2] == b"PK"
 
 
+@check("windpro_park: per-WTG rows parse in plain, other-losses and curtailed layouts")
+def _():
+    from shared.windpro_park import _parse_wtg_row, _is_curtailed
+    # Format B — numbered WTG, merged "1Yes", Result wake free reduced
+    r = _parse_wtg_row(
+        "1Yes VESTAS V136-3.6-3,600 3,600 136.0 84.0 USER V136 17,397.9 9.5 8.0 7.6",
+        has_other_losses=False, has_curtailment=False)
+    assert r and r["wtg_num"] == 1 and r["net_mwh"] == 17397.9
+    assert r["wake_loss_pct"] == 9.5 and r["curtailment_pct"] == 0.0
+    # Format A — two MWh columns (other losses)
+    r = _parse_wtg_row(
+        "12Yes VESTAS V136-3.6-3,600 3,600 136.0 84.0 USER V136 16,900.0 17,500.0 6.1 8.1 7.7",
+        has_other_losses=True, has_curtailment=False)
+    assert r and r["net_mwh"] == 16900.0 and r["wake_free_mwh"] == 17500.0
+    # Format C — named WTG, curtailment column (noise-reduced modes)
+    line = ("WT01 Yes ENVISION EN-182/7.8-7,800 7,800 181.1 159.0 USER "
+            "EN-182/7.8 SSPC: TTWF Mode N01/N02 35,352.6 0.6 8.4 9.62 9.08")
+    r = _parse_wtg_row(line, has_other_losses=False, has_curtailment=True)
+    assert r and r["wtg_num"] == 1 and r["net_mwh"] == 35352.6
+    assert r["curtailment_pct"] == 0.6 and r["wake_loss_pct"] == 8.4
+    assert r["free_ws"] == 9.62 and r["reduced_ws"] == 9.08
+    # header detection missed → fallback layout still reads it correctly
+    r2 = _parse_wtg_row(line, has_other_losses=False, has_curtailment=False)
+    assert r2 == r
+    # non-rows ignored
+    assert _parse_wtg_row("WT01 New 115.45° E -29.87° N 270.0", False, True) is None
+    assert _is_curtailed({"curtailment_loss_pct": 1.5})
+    assert not _is_curtailed({"curtailment_loss_pct": 0.0}) and not _is_curtailed({})
+
+
 @check("csv_export: Excel-safe CSV bytes carry the UTF-8 BOM")
 def _():
     import pandas as pd

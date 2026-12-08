@@ -155,6 +155,55 @@ def _last_number(text: str) -> float | None:
     return float(nums[-1].replace(',', '')) if nums else None
 
 
+# Per-WTG result row: "1Yes VESTAS …" (numbered WTGs, columns merged by
+# pdfplumber) or "WT01 Yes ENVISION …" (named WTGs).
+_WTG_ROW_RE = re.compile(r'^\s*(?:[A-Za-z_]+[\s-]?)?(\d+)\s*(?:Yes|No)\s+')
+
+
+def _parse_wtg_row(line: str, has_other_losses: bool,
+                   has_curtailment: bool) -> dict | None:
+    """
+    Parse one per-WTG row of the PARK Main Result table, or return None.
+
+    Reads the trailing numeric columns (avoids numbers embedded in model /
+    Name fields).  Right-to-left the tail is always
+        … [MWh col(s)] [curtailment %]? wake %  free ws  reduced ws
+    with one MWh column (Result) or two (Result + wake-free, "other losses"
+    format).  The layout detected from the header is tried first; the
+    curtailed / un-curtailed alternative is a fallback, accepted only if it
+    passes the same sanity check.
+    """
+    wm = _WTG_ROW_RE.match(line)
+    if not wm:
+        return None
+    nums = [float(n.replace(',', ''))
+            for n in re.findall(r'[\d,]+\.?\d*', line[wm.end():])]
+    n_mwh = 2 if has_other_losses else 1
+
+    for curt in (has_curtailment, not has_curtailment):
+        k = n_mwh + (1 if curt else 0) + 3
+        if len(nums) < k:
+            continue
+        tail = nums[-k:]
+        mwh, rest = tail[:n_mwh], tail[n_mwh:]
+        curt_pct = rest.pop(0) if curt else 0.0
+        wake_pct, free_ws, reduced_ws = rest
+        if not (0 <= wake_pct <= 50 and 0 <= curt_pct <= 100
+                and 2 <= free_ws <= 30 and 2 <= reduced_ws <= 30
+                and all(v > 100 for v in mwh)):
+            continue
+        return {
+            'wtg_num':          int(wm.group(1)),
+            'wake_free_mwh':    max(mwh),
+            'net_mwh':          min(mwh),
+            'wake_loss_pct':    wake_pct,
+            'curtailment_pct':  curt_pct,
+            'free_ws':          free_ws,
+            'reduced_ws':       reduced_ws,
+        }
+    return None
+
+
 def _min_spacing_d(wtg_coords: dict, rotor_m: float) -> float | None:
     """Minimum inter-WTG distance as a multiple of rotor diameter."""
     if len(wtg_coords) < 2 or not rotor_m:
@@ -209,12 +258,13 @@ def extract(pdf_path: str) -> dict:
         # ── Detect per-WTG table format ─────────────────────────────────────
         main_result_text = pages.get(1, '') + pages.get(2, '') + pages.get(3, '')
         has_other_losses = 'other losses' in main_result_text.lower()
+        # Curtailed calcs (e.g. noise-reduced modes) add a "Curtailment loss
+        # [%]" column between Result and Wake loss in the per-WTG table.
+        has_curtailment = any(
+            'Valid' in ln and 'Curtailment' in ln
+            for ln in main_result_text.splitlines())
 
         # ── Parse per-WTG rows ───────────────────────────────────────────────
-        # Take LAST 4 (Format B) or 5 (Format A) numbers from the full line to
-        # avoid picking up numbers embedded in model names or Name fields.
-        wtg_row_re = re.compile(r'^\s*(\d+)(?:Yes|No)\s+')
-
         manuf = model = ''
         rated_kw = rotor_m = hub_m = 0.0
 
@@ -223,25 +273,10 @@ def extract(pdf_path: str) -> dict:
             if 'Reference WTGs' in page_text and 'Main Result' not in page_text:
                 break
             for line in page_text.splitlines():
-                wm = wtg_row_re.match(line)
-                if not wm:
+                row = _parse_wtg_row(line, has_other_losses, has_curtailment)
+                if row is None:
                     continue
-                wtg_num  = int(wm.group(1))
-                all_nums = [float(n.replace(',', ''))
-                            for n in re.findall(r'[\d,]+\.?\d*', line)]
-
-                if has_other_losses and len(all_nums) >= 5:
-                    mwh_a, mwh_b, wake_pct, free_ws, reduced_ws = all_nums[-5:]
-                    wake_free_mwh = max(mwh_a, mwh_b)
-                    net_mwh       = min(mwh_a, mwh_b)
-                elif not has_other_losses and len(all_nums) >= 4:
-                    result_mwh, wake_pct, free_ws, reduced_ws = all_nums[-4:]
-                    wake_free_mwh = net_mwh = result_mwh
-                else:
-                    continue
-
-                if not (0 <= wake_pct <= 50 and 2 <= free_ws <= 30 and 2 <= reduced_ws <= 30):
-                    continue
+                wm = _WTG_ROW_RE.match(line)
 
                 if not manuf:
                     kw_m = re.search(r'(?<= )(\d{1,2},\d{3})(?= )', line)
@@ -256,14 +291,7 @@ def extract(pdf_path: str) -> dict:
                         model = parts[-1] if parts else ''
                         manuf = ' '.join(parts[:-1]) if len(parts) > 1 else (parts[0] if parts else '')
 
-                d['wtgs'].append({
-                    'wtg_num':       wtg_num,
-                    'wake_free_mwh': wake_free_mwh,
-                    'net_mwh':       net_mwh,
-                    'wake_loss_pct': wake_pct,
-                    'free_ws':       free_ws,
-                    'reduced_ws':    reduced_ws,
-                })
+                d['wtgs'].append(row)
 
         d.update({
             'manufacturer': manuf,
@@ -280,17 +308,30 @@ def extract(pdf_path: str) -> dict:
                 sum(w['reduced_ws'] for w in d['wtgs']) / len(d['wtgs']), 1)
 
         # ── Production Analysis (page varies; scan dynamically) ──────────────
+        # Older/plain exports label the gross row "Model based energy"; newer
+        # and curtailed exports label it "Gross".
         prod = ''
         for page_num, text in pages.items():
             if ('Production Analysis' in text
                     and 'new WTGs' in text
-                    and 'Model based energy' in text):
+                    and ('Model based energy' in text
+                         or re.search(r'^Gross \[MWh\]', text, re.M))):
                 prod = text
                 break
 
-        m = re.search(r'Model based energy \[MWh\](.*)', prod)
+        m = (re.search(r'Model based energy \[MWh\](.*)', prod)
+             or re.search(r'^Gross \[MWh\](.*)', prod, re.M))
         if m:
             d['gross_aep_mwh'] = _last_number(m.group(1))
+
+        # Curtailment (noise / sector management etc.) — park total
+        m = re.search(r'Decrease due to curtailments \[MWh\](.*)', prod)
+        if m:
+            d['curtailment_mwh'] = _last_number(m.group(1))
+        m = re.search(r'Decrease due to curtailments \[%\](.*)', prod)
+        if m:
+            nums = re.findall(r'\d+\.\d+', m.group(1))
+            d['curtailment_loss_pct'] = float(nums[-1]) if nums else None
 
         m = re.search(r'Resulting energy \[MWh\](.*)', prod)
         if m:
@@ -303,7 +344,7 @@ def extract(pdf_path: str) -> dict:
 
         # ── WTG coordinates (lon/lat) from coordinate/description pages ──────
         coord_re = re.compile(
-            r'(\d+)(?:New|Yes|No)?\s+([\d.]+)°\s*E\s+([-\d.]+)°\s*N'
+            r'(?<![\d.])(\d+)\s*(?:New|Yes|No)?\s+([\d.]+)°\s*E\s+([-\d.]+)°\s*N'
         )
         # Collect only new-WTG numbers (from the energy table)
         new_wtg_nums = {w['wtg_num'] for w in d['wtgs']}
@@ -330,11 +371,11 @@ def extract(pdf_path: str) -> dict:
 
                 # Merged UTM table rows (coordinate table pages)
                 utm_row_re = re.compile(
-                    r'(\d+)New\s+(\d{3},\d{3})(\d,\d{3},\d{3})'
+                    r'(?<![\d.])(\d+)\s*New\s+(\d{3},\d{3})(\d,\d{3},\d{3})'
                 )
                 # Spaced UTM (per-WTG wind-data pages)
                 utm_spaced_re = re.compile(r'East:\s*([\d,]+)\s+North:\s*([\d,]+)')
-                wtg_hdr_re    = re.compile(r'Wind data:\s*(\d+)\s+-')
+                wtg_hdr_re    = re.compile(r'Wind data:\s*[A-Za-z_]*\s*(\d+)\s+-')
 
                 for page_text in pages.values():
                     # Merged table format
@@ -376,6 +417,11 @@ def extract(pdf_path: str) -> dict:
             d['min_spacing_d'] = _min_spacing_d(d['wtg_coords'], d['rotor_m'])
 
     return d
+
+
+def _is_curtailed(d: dict) -> bool:
+    """True when the PARK calc applied a non-zero curtailment loss."""
+    return bool(d.get('curtailment_loss_pct'))
 
 
 def apply_losses(d: dict, losses: dict) -> dict:
@@ -905,6 +951,13 @@ def _set_cell(cell, text: str, bg=None, fg=BLACK,
     cell.text = text
     p = tf.paragraphs[0]
     p.alignment = align
+    # Size the (empty-)paragraph mark too: an empty cell otherwise falls back
+    # to the 18 pt default and makes its row far taller than the rest.
+    p.font.size = Pt(size)
+    end = p._p.find(f'{{{_A_NS}}}endParaRPr')
+    if end is None:
+        end = etree.SubElement(p._p, f'{{{_A_NS}}}endParaRPr')
+    end.set('sz', str(int(size * 100)))
     if p.runs:
         r = p.runs[0]
         r.font.name      = FONT_NAME
@@ -1171,11 +1224,20 @@ def add_calc_slide(prs: Presentation, d: dict, pdf_path: str,
         ('Total capacity',  f"{mw} MW"),
         ('Gross AEP',       f"{d.get('gross_aep_mwh', 0)/1000:.1f} GWh"),
         ('Wake loss',       f"{d.get('wake_loss_pct', 0):.1f}%"),
+        *([('Curtailment loss', f"{d['curtailment_loss_pct']:.1f}%")]
+          if _is_curtailed(d) else []),
         ('Park AEP',        f"{d.get('park_yield_mwh', 0)/1000:.1f} GWh"),
         ('P50 AEP',         f"{p50/1000:.1f} GWh"),
         ('Capacity factor', cf),
     ]
     highlight = {'Gross AEP', 'P50 AEP'}
+
+    # Layout above is sized for the standard 11 rows; extra rows (e.g.
+    # curtailment loss) grow the table and push the wake chart down.
+    if len(metrics) > 11:
+        tbl_h      *= len(metrics) / 11
+        chart_lbl_y = cy0 + lbl_h + tbl_h + gap_mid
+        chart_h     = FOOT_Y - chart_lbl_y - lbl_h - 0.05
 
     _mini_label(slide, 'Results Summary',
                 Inches(cx0), Inches(cy0), Inches(left_w))
@@ -1232,6 +1294,7 @@ def add_summary_slide(prs: Presentation, datasets: list[dict],
 
     slide = prs.slides.add_slide(blank_layout)
     _set_slide_title(slide, 'PARK Calculation Summary')
+    any_curtailed = any(_is_curtailed(d) for d in datasets)
 
     def _gwh(key):
         return lambda d: f"{d[key]/1000:.1f}" if d.get(key) else '-'
@@ -1263,7 +1326,12 @@ def add_summary_slide(prs: Presentation, datasets: list[dict],
         ("Mean reduced wind speed [m/s]",     _plain('mean_reduced_ws'),'normal'),
         ('Gross Yield [GWh]',                 _gwh('gross_aep_mwh'),    'bold'),
         ('Wake Losses [%]',                   _pct('wake_loss_pct'),    'bold'),
-        ('Park Yield [GWh]  (wake only)',      _gwh('park_yield_mwh'),   'bold'),
+        *([('Curtailment Losses [%]',
+            lambda d: f"{d.get('curtailment_loss_pct') or 0:.1f}%", 'bold'),
+           ('Park Yield [GWh]  (wake + curtailment)',
+            _gwh('park_yield_mwh'), 'bold')]
+          if any_curtailed else
+          [('Park Yield [GWh]  (wake only)', _gwh('park_yield_mwh'), 'bold')]),
         ('Loss Assumptions:',                 lambda _: '',             'section'),
         ('  Temp derating loss [%]',          _loss('Temp derating loss [%]'),          'indent_dark'),
         ('  Availability loss [%]',           _loss('Availability loss [%]'),           'indent'),
