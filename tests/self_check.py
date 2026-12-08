@@ -170,6 +170,36 @@ def _():
     assert not _is_curtailed({"curtailment_loss_pct": 0.0}) and not _is_curtailed({})
 
 
+@check("windpro_park: curtailment appendix data (sectors, types, rule hours)")
+def _():
+    from shared.windpro_park import _extract_curtailment, _mode_labels
+    prod = "\n".join([
+        "Sector 0 N 1 NNE 2 ENE 3 E Total",
+        "-Decrease due to curtailments [MWh] 10.0 20.0 30.0 40.0 100.0",
+        "Noise [MWh] 10.0 20.0 30.0 40.0 100.0",
+        "-Decrease due to wake losses [MWh] 1.0 1.0 1.0 1.0 4.0",
+        "-Decrease due to curtailments [%] 1.0 2.0 3.0 4.0 2.5",
+        "Noise [%] 1.0 2.0 3.0 4.0 2.5",
+        "Decrease due to wake losses [%] 5.0 5.0 5.0 5.0 5.0",
+    ])
+    rules = "\n".join([
+        "PARK - Curtailment assumptions",
+        "WT01Noise 1 1 Noise EN-182 SSPC: Mode N01/N02 Time [22:00;09:00], WS [2.5;8.5], Wdir [5;15] 0 0 0",
+        "WT01Noise 2 2 Noise EN-182 SSPC: Mode N04 Time [22:00;09:00], WS [8.5;9.5], Wdir [5;15] 40 0 0",
+        "WT02Noise 1 1 Noise EN-182 SSPC: Mode N03 Time [22:00;09:00], WS [9.5;12.5], Wdir [5;15] 20 0 0",
+    ])
+    full = "Scaling factor from 20.0 years to 1 year: 0.050\n" + rules
+    c = _extract_curtailment({1: rules}, prod, full)
+    assert c["sectors"] == ["N", "NNE", "ENE", "E"]
+    assert c["sector_pct"] == [1.0, 2.0, 3.0, 4.0]
+    assert c["by_type"] == {"Noise": (100.0, 2.5)}
+    assert c["modes"] == ["N03", "N04"]            # base mode (0 applied) dropped
+    assert c["hours"] == {1: {"N04": 2.0}, 2: {"N03": 1.0}}
+    assert c["time_windows"] == ["22:00–09:00"]
+    assert _mode_labels(["A B Mode N03", "A B Mode N04"]) == {
+        "A B Mode N03": "N03", "A B Mode N04": "N04"}
+
+
 @check("csv_export: Excel-safe CSV bytes carry the UTF-8 BOM")
 def _():
     import pandas as pd
