@@ -224,6 +224,21 @@ def _min_spacing_d(wtg_coords: dict, rotor_m: float) -> float | None:
     return math.sqrt(min_sq) / rotor_m
 
 
+def _page_texts(pdf) -> dict[int, str]:
+    """
+    {page_no: text} for every page, releasing each page's parsed objects as
+    soon as its text is read.  pdfplumber otherwise caches every char/line
+    of every page until the file closes — ~170 MB for a 53-page curtailed
+    PARK report — and a few such PDFs exceed Streamlit Cloud's ~1 GB limit
+    (the app is killed: "healthz: EOF").
+    """
+    texts = {}
+    for i, page in enumerate(pdf.pages):
+        texts[i + 1] = page.extract_text() or ''
+        page.close()                 # flush this page's object cache
+    return texts
+
+
 def extract(pdf_path: str) -> dict:
     """
     Extract PARK metrics from a WindPRO PDF export.
@@ -239,7 +254,7 @@ def extract(pdf_path: str) -> dict:
     d: dict = {'wtgs': [], 'wtg_coords': {}}
 
     with pdfplumber.open(pdf_path) as pdf:
-        pages = {i + 1: (p.extract_text() or '') for i, p in enumerate(pdf.pages)}
+        pages = _page_texts(pdf)
         full  = '\n'.join(pages.values())
 
         # ── Calculation name & date ─────────────────────────────────────────
