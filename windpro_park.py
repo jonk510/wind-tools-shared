@@ -74,9 +74,9 @@ from lxml import etree
 # ── Default loss assumptions ──────────────────────────────────────────────────
 DEFAULT_LOSSES: dict = {
     'Temp derating loss [%]':           None,
-    'Availability loss [%]':            3.5,
-    'Electrical loss [%]':              2.2,
-    'Turbine performance loss [%]':     2.0,
+    'Availability loss [%]':            3.0,
+    'Electrical loss [%]':              2.0,
+    'Turbine performance loss [%]':     1.5,
     'Degradation [%]':                  1.5,
 }
 
