@@ -158,7 +158,8 @@ def _last_number(text: str) -> float | None:
 
 # Per-WTG result row: "1Yes VESTAS …" (numbered WTGs, columns merged by
 # pdfplumber) or "WT01 Yes ENVISION …" (named WTGs).
-_WTG_ROW_RE = re.compile(r'^\s*(?:[A-Za-z_]+[\s-]?)?(\d+)\s*(?:Yes|No)\s+')
+_WTG_ROW_RE = re.compile(
+    r'^\s*(?:(?P<pre>[A-Za-z_]+)[\s-]?)?(?P<num>\d+)\s*(?:Yes|No)\s+')
 
 
 def _parse_wtg_row(line: str, has_other_losses: bool,
@@ -194,7 +195,10 @@ def _parse_wtg_row(line: str, has_other_losses: bool,
                 and all(v > 100 for v in mwh)):
             continue
         return {
-            'wtg_num':          int(wm.group(1)),
+            'wtg_num':          int(wm.group('num')),
+            # WindPRO's own name when the PDF names WTGs ("WT01"), else None
+            'name':             (wm.group('pre') + wm.group('num'))
+                                if wm.group('pre') else None,
             'wake_free_mwh':    max(mwh),
             'net_mwh':          min(mwh),
             'wake_loss_pct':    wake_pct,
@@ -611,8 +615,12 @@ def extract(pdf_path: str) -> dict:
                 pass
 
         # ── Renumber WTGs north → south ───────────────────────────────────
-        # Only when all WTGs have coords; lat descending = north first.
-        if d['wtg_coords'] and len(d['wtg_coords']) == len(d['wtgs']):
+        # Only for numbered WTGs (1, 2, 3…) with coords for all; lat
+        # descending = north first.  Named WTGs (WT01…) keep WindPRO's
+        # numbering so the deck matches the PDF.
+        named = bool(d['wtgs']) and all(w.get('name') for w in d['wtgs'])
+        if (not named and d['wtg_coords']
+                and len(d['wtg_coords']) == len(d['wtgs'])):
             ordered = sorted(d['wtg_coords'], key=lambda n: d['wtg_coords'][n][1],
                              reverse=True)
             remap = {old: new for new, old in enumerate(ordered, 1)}
@@ -802,6 +810,20 @@ def compute_noise_overlay(wtg_coords: dict, hub_height: float, Lw_bands: dict,
         return None
 
 
+def _wtg_labels(wtgs: list[dict], prefix: str = '') -> dict[int, str]:
+    """{wtg_num: label}: WindPRO's own name ("WT01") where the PDF has one,
+    else prefix + number ("T3" on the map, "3" on chart axes)."""
+    return {w['wtg_num']: w.get('name') or f"{prefix}{w['wtg_num']}" for w in wtgs}
+
+
+def _wtg_xticks(ax, wtgs: list[dict], nums: list[int]):
+    """Label per-WTG bar charts with WindPRO names when the PDF has them."""
+    names = {w['wtg_num']: w.get('name') for w in wtgs}
+    if nums and all(names.get(n) for n in nums):
+        ax.set_xticks(nums)
+        ax.set_xticklabels([names[n] for n in nums], rotation=90, fontsize=5.5)
+
+
 def _render_wtg_map(ax, fig, wtg_coords: dict, wtgs: list[dict],
                     xs: list, ys: list, dpi: int,
                     rotor_m: float = 0, coord_is_meters: bool = True,
@@ -920,11 +942,12 @@ def _render_wtg_map(ax, fig, wtg_coords: dict, wtgs: list[dict],
     gwh_y     = 5 - line_h             # y-offset for GWh (line 2)
     wake_y    = 5 - 2 * line_h         # y-offset for wake% (line 3)
 
+    labels = _wtg_labels(wtgs, prefix='T')
     for num, (x, y) in zip(wtg_coords.keys(), zip(xs, ys)):
         net  = net_by_num.get(num, 0)
         wake = wake_by_num.get(num, 0)
-        # T# in white
-        ax.annotate(f"T{num}", (x, y),
+        # WTG label in white
+        ax.annotate(labels.get(num, f"T{num}"), (x, y),
                     xytext=(5, 5), textcoords='offset points',
                     fontsize=fsize, color='white', fontweight='bold',
                     path_effects=stroke, zorder=11)
@@ -1056,6 +1079,7 @@ def wake_chart_bytes(wtgs: list[dict], avg_pct: float,
     ax.axhline(avg_pct, color='#35496A', linewidth=1.2, linestyle='--',
                label=f'Avg  {avg_pct:.1f}%', zorder=4)
     ax.legend(fontsize=6.5, framealpha=0.85, loc='upper right')
+    _wtg_xticks(ax, wtgs, nums)
     ax.set_xlabel('WTG', fontsize=7)
     ax.set_ylabel('Wake Loss [%]', fontsize=7)
     ax.tick_params(labelsize=6.5)
@@ -1126,6 +1150,7 @@ def curtailment_wtg_chart_bytes(wtgs: list[dict], avg_pct: float,
     ax.axhline(avg_pct, color='#35496A', linewidth=1.2, linestyle='--',
                label=f'Park  {avg_pct:.1f}%', zorder=4)
     ax.legend(fontsize=6.5, framealpha=0.85, loc='upper right')
+    _wtg_xticks(ax, ws, nums)
     ax.set_xlabel('WTG', fontsize=7)
     ax.set_ylabel('Curtailment loss [%]', fontsize=7)
     ax.set_xlim(min(nums) - 0.8, max(nums) + 0.8)
@@ -1135,7 +1160,7 @@ def curtailment_wtg_chart_bytes(wtgs: list[dict], avg_pct: float,
 
 def curtailment_hours_chart_bytes(hours: dict, modes: list[str], wtg_nums: list[int],
                                   width_in: float, height_in: float,
-                                  unit: str = 'h/yr') -> bytes:
+                                  unit: str = 'h/yr', wtgs: list[dict] | None = None) -> bytes:
     """Stacked per-WTG time spent in each reduced mode."""
     nums = sorted(wtg_nums)
     fig, ax = _chart_axes(width_in, height_in)
@@ -1148,6 +1173,7 @@ def curtailment_hours_chart_bytes(hours: dict, modes: list[str], wtg_nums: list[
         bottom += vals
     ax.legend(fontsize=6.5, framealpha=0.85, loc='upper left',
               ncol=min(len(modes), 6), title='Mode', title_fontsize=6.5)
+    _wtg_xticks(ax, wtgs or [], nums)
     ax.set_xlabel('WTG', fontsize=7)
     ax.set_ylabel(f'Time in reduced mode [{unit}]', fontsize=7)
     ax.set_xlim(min(nums) - 0.8, max(nums) + 0.8)
@@ -1949,7 +1975,8 @@ def add_curtailment_appendix_slide(prs: Presentation, d: dict, blank_layout):
         ('Active period',        ', '.join(c.get('time_windows', [])) or 'All hours'),
         ('Reduced modes used',   ', '.join(c.get('modes', [])) or '-'),
         ('WTGs with loss',       f"{n_curt} of {len(wtgs)}"),
-        ('Highest WTG loss',     f"WTG {worst['wtg_num']} · {worst['curtailment_pct']:.1f}%"
+        ('Highest WTG loss',     f"{worst.get('name') or 'WTG ' + str(worst['wtg_num'])}"
+                                 f" · {worst['curtailment_pct']:.1f}%"
                                  if worst else '-'),
         ('Most affected sector', f"{sec[spct.index(max(spct))]} · {max(spct):.1f}%"
                                  if spct and sec else '-'),
@@ -1997,7 +2024,7 @@ def add_curtailment_appendix_slide(prs: Presentation, d: dict, blank_layout):
                     Inches(right_x), Inches(y2), Inches(right_w))
         png = curtailment_hours_chart_bytes(
             hours, c['modes'], [w['wtg_num'] for w in wtgs] or list(hours),
-            right_w * 0.95, half_h * 0.9, unit=unit)
+            right_w * 0.95, half_h * 0.9, unit=unit, wtgs=wtgs)
         slide.shapes.add_picture(io.BytesIO(png), Inches(right_x), Inches(y2 + lbl_h),
                                  width=Inches(right_w), height=Inches(half_h))
 
