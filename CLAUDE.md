@@ -2,8 +2,9 @@
 
 Shared library backing all the wind/solar Streamlit tools. Installed by each
 tool via a pinned `git+https://…wind-tools-shared.git@<commit>` in its
-`requirements.txt`. **Current pin: `180343c`** — both windpro tools
-(WP_park_summary, WP_park_noise_summary) repinned 2026-12-08 (curtailed PARK
+`requirements.txt`. **Current pin: `9d4a073`** — both windpro tools
+(WP_park_summary, WP_park_noise_summary) repinned 2026-12-09 (named WTGs keep
+WindPRO names, numbered WTGs renumbered N→S; curtailed PARK
 PDF support + appendix: generation profile/roses + curtailment slides + new DEFAULT_LOSSES 3.0/2.0/1.5/1.5
 + per-page memory release in `extract()`; don't hold pdfplumber
 pages open — several 50-page PDFs blew Streamlit Cloud's ~1 GB limit). wind_noise_analyser is on `8a18e38` (needs `report_style`),
@@ -44,8 +45,8 @@ remain on `6227f2f`/`ac91265` — repin lazily when next touched.
   noise-overlay code import-guarded via `HAS_NOISE` (imports `acoustics`+`srtm`),
   so the noise-less results_summary tool imports it without acoustics deps. Both
   windpro tools keep a thin `park_summary.py` shim. Per-WTG rows go through
-  `_parse_wtg_row()`, which handles numbered (`1Yes …`) and named (`WT01 Yes …`)
-  WTGs, the "other losses" layout and the curtailed layout (extra
+  `_parse_wtg_row()`, which handles numbered (`1Yes …`) and named (`WT01 Yes …`,
+  name kept in `w['name']`; labels via `_wtg_labels`/`_wtg_xticks`) WTGs, the "other losses" layout and the curtailed layout (extra
   `Curtailment loss [%]` column). Add any new PDF layout there + a
   `tests/self_check.py` case.
 - `fulcrum/` — Fulcrum3D SODAR/FlightDECK loader subpackage.
